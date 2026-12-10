@@ -144,7 +144,7 @@ public struct ConsensusReport: Sendable {
 public enum ConsensusAnalyzer {
     public static func analyze(overview: WeatherBundle<Overview>?, hourly: WeatherBundle<HourlyForecast>?) -> ConsensusReport? {
         guard let ov = overview else { return nil }
-        var primaryKinds: [(WeatherSource, WxKind)] = []
+        var primaryKinds: [(WeatherSource, Wx)] = []
         var highs: [Int] = []
         var lows: [Int] = []
 
@@ -159,16 +159,13 @@ public enum ConsensusAnalyzer {
         }
         guard primaryKinds.count >= 2 else { return nil }
 
-        // 天気一致スコア (最大 60点)
-        let kinds = primaryKinds.map(\.1)
-        let uniqueCount = Set(kinds).count
-        let hasRainOrSnow = kinds.contains { $0 == .rain || $0 == .heavyRain || $0 == .snow || $0 == .storm }
-        let hasClear = kinds.contains(.clear)
+        let grouped = primaryKinds.map { ($0.0, $0.1.jaBucket) }
+        let unique = Set(grouped.map(\.1))
 
         var score = 100
-        if uniqueCount == 2 {
-            score -= (hasRainOrSnow && hasClear) ? 35 : 18
-        } else if uniqueCount >= 3 {
+        if unique.count == 2 {
+            score -= (unique.contains("雨") && unique.contains("晴れ")) ? 35 : 18
+        } else if unique.count >= 3 {
             score -= 45
         }
 
@@ -204,11 +201,11 @@ public enum ConsensusAnalyzer {
         }
 
         var parts: [String] = []
-        if uniqueCount > 1 {
-            let summary = primaryKinds.map { "\($0.0.shortLabel):\($0.1.jaShort)" }.joined(separator: " / ")
+        if unique.count > 1 {
+            let summary = grouped.map { "\($0.0.shortLabel):\($0.1)" }.joined(separator: " / ")
             parts.append(summary)
-        } else {
-            parts.append("3社とも「\(kinds[0].jaShort)」で一致")
+        } else if let first = unique.first {
+            parts.append("3社とも「\(first)」で一致")
         }
         if highSpread >= 3 {
             parts.append("最高気温に\(highSpread)℃差")
@@ -223,15 +220,13 @@ public enum ConsensusAnalyzer {
     }
 }
 
-private extension WxKind {
-    var jaShort: String {
+private extension Wx {
+    var jaBucket: String {
         switch self {
-        case .clear: return "晴れ"
-        case .cloud: return "くもり"
-        case .rain: return "雨"
-        case .heavyRain: return "大雨"
-        case .snow: return "雪"
-        case .storm: return "嵐"
+        case .sun, .hot: return "晴れ"
+        case .cloud, .fog: return "くもり"
+        case .snow, .heavySnow, .sleet: return "雪"
+        case .lightRain, .rain, .heavyRain, .thunder: return "雨"
         }
     }
 }
