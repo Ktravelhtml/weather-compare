@@ -29,7 +29,7 @@ class ExtrasTest {
     }
 
     @Test fun lifeIndexes() {
-        val dir = System.getenv("HTML_DIR"); assumeTrue(dir != null)
+        val dir = System.getenv("HTML_DIR"); assumeTrue(!dir.isNullOrBlank() && File(dir, "tenki.html").exists())
         val list = LifeIndexParser.parse(File(dir, "tenki.html").readText())
         println(list)
         assertTrue(list.size >= 4)

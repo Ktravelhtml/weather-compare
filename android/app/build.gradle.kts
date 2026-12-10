@@ -1,8 +1,29 @@
 // ソラクラベ（Kotlin / Jetpack Compose のネイティブアプリ）
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+val nvidiaApiKey: String = (
+    System.getenv("NVIDIA_API_KEY")
+        ?: localProps.getProperty("nvidia.api.key")
+        ?: ""
+).trim().replace("\"", "\\\"")
+
+val releaseStoreFilePath: String? =
+    System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
+val hasReleaseKeystore = !releaseStoreFilePath.isNullOrBlank() && rootProject.file(releaseStoreFilePath).exists()
 
 android {
     namespace = "app.sorakurabe"
@@ -14,17 +35,36 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "4.2.1"
+        versionCode = 11
+        versionName = "4.3.0"
+        buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword") ?: ""
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // 個人利用の配布用。デバッグ鍵で署名して、そのままインストールできるようにする
-            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // keystore.properties / CI環境変数があれば Play Store 用リリース鍵で署名、なければ個人配布用デバッグ鍵
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -34,6 +74,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     testOptions {
         unitTests.all { it.environment("HTML_DIR", System.getenv("HTML_DIR") ?: "") }

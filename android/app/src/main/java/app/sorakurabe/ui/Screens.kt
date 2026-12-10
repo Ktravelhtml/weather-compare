@@ -273,7 +273,14 @@ fun App(vm: WeatherViewModel) {
                 )
                 cur.data == null -> Loading()
                 else -> when (st.tab) {
-                    Tab.TODAY -> TodayTab(st, vm::refresh, vm::selectSeg) { vm.selectTab(Tab.RADAR) }
+                    Tab.TODAY -> TodayTab(
+                        st = st,
+                        onRetry = vm::refresh,
+                        onSeg = vm::selectSeg,
+                        onOpenRadar = { vm.selectTab(Tab.RADAR) },
+                        onRefreshAI = { vm.loadAIBriefing(force = true) },
+                        onAskAI = vm::askSoraAI,
+                    )
                     Tab.RADAR -> RadarTab(st.radar.data!!, st.city)
                 }
             }
@@ -462,7 +469,14 @@ private fun SourceError(error: String, onRetry: () -> Unit) {
 /* ================================ 天気（トップ） ================================ */
 
 @Composable
-private fun TodayTab(st: UiState, onRetry: () -> Unit, onSeg: (Seg) -> Unit, onOpenRadar: () -> Unit) {
+private fun TodayTab(
+    st: UiState,
+    onRetry: () -> Unit,
+    onSeg: (Seg) -> Unit,
+    onOpenRadar: () -> Unit,
+    onRefreshAI: () -> Unit,
+    onAskAI: (String) -> Unit,
+) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
     val uri = LocalUriHandler.current
@@ -476,6 +490,19 @@ private fun TodayTab(st: UiState, onRetry: () -> Unit, onSeg: (Seg) -> Unit, onO
             if (!ex.alerts.isNullOrEmpty()) item { Column { AlertStrip(ex.alerts, ex.alertArea, ex.alertCode) } }
         }
         item { NowCard(ok) }
+        st.consensusReport?.let { rep -> item { ConsensusCard(rep) } }
+        item {
+            SoraAICard(
+                cityName = st.city.name,
+                briefing = st.aiBriefing,
+                loading = st.aiBriefingLoading,
+                error = st.aiBriefingError,
+                chatMessages = st.aiChatMessages,
+                chatLoading = st.aiChatLoading,
+                onRefresh = onRefreshAI,
+                onAsk = onAskAI,
+            )
+        }
         st.hourly.data?.let { h -> item { UmbrellaCard(h.results) } }
         // 5分ごと／1時間ごと／今日明日／週間 を1枚のカードの中で切り替える
         item {
@@ -496,6 +523,12 @@ private fun TodayTab(st: UiState, onRetry: () -> Unit, onSeg: (Seg) -> Unit, onO
         }
         st.hourly.data?.let { h ->
             item { LaundryCard(h.results, st.city, ok.values.firstNotNullOfOrNull { it?.current?.humidity }) }
+        }
+        st.clothingAdvice?.let { adv ->
+            item { ComfortAndClothingCard(adv, st.pressure.data?.maxUVToday) }
+        }
+        st.pressure.data?.let { p ->
+            item { PressureChartCard(p) }
         }
         st.extras.data?.let { ex ->
             item { SunCard(ex.sun) }

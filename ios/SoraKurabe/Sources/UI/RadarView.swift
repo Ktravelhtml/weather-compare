@@ -268,6 +268,10 @@ private struct JMARadarMapView: UIViewRepresentable {
 
 // MARK: - Custom Tile Overlay (Overscales z=10 tiles when zoomed in past z=10)
 
+private struct TileResultBox: @unchecked Sendable {
+    let call: (Data?, Error?) -> Void
+}
+
 private final class JMARadarTileOverlay: MKTileOverlay {
     private static let nativeMaxZ = 10
     private static let nativeMinZ = 4
@@ -288,12 +292,13 @@ private final class JMARadarTileOverlay: MKTileOverlay {
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        let box = TileResultBox(call: result)
         let z = path.z
         let x = path.x
         let y = path.y
 
         if z < Self.nativeMinZ {
-            result(nil, nil)
+            box.call(nil, nil)
             return
         }
 
@@ -312,9 +317,9 @@ private final class JMARadarTileOverlay: MKTileOverlay {
 
         if let cached = Self.tileCache.object(forKey: targetURL as NSURL) as Data? {
             if let c = cropInfo {
-                result(Self.cropAndScale(pngData: cached, dz: c.dz, localX: c.localX, localY: c.localY), nil)
+                box.call(Self.cropAndScale(pngData: cached, dz: c.dz, localX: c.localX, localY: c.localY), nil)
             } else {
-                result(cached, nil)
+                box.call(cached, nil)
             }
             return
         }
@@ -323,14 +328,14 @@ private final class JMARadarTileOverlay: MKTileOverlay {
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   let data, !data.isEmpty else {
-                result(nil, nil)
+                box.call(nil, nil)
                 return
             }
             Self.tileCache.setObject(data as NSData, forKey: targetURL as NSURL)
             if let c = cropInfo {
-                result(Self.cropAndScale(pngData: data, dz: c.dz, localX: c.localX, localY: c.localY), nil)
+                box.call(Self.cropAndScale(pngData: data, dz: c.dz, localX: c.localX, localY: c.localY), nil)
             } else {
-                result(data, nil)
+                box.call(data, nil)
             }
         }
         task.resume()

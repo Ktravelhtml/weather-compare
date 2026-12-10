@@ -10,8 +10,18 @@ import app.sorakurabe.data.Hourly
 import app.sorakurabe.data.Nowcast
 import app.sorakurabe.data.Extras
 import app.sorakurabe.data.ExtrasRepository
+import app.sorakurabe.data.ClothingAdvice
+import app.sorakurabe.data.ComfortCalculator
+import app.sorakurabe.data.ConsensusAnalyzer
+import app.sorakurabe.data.ConsensusReport
 import app.sorakurabe.data.NowcastRepository
 import app.sorakurabe.data.Overview
+import app.sorakurabe.data.PressureForecast
+import app.sorakurabe.data.PressureRepository
+import app.sorakurabe.data.SoraAIMessage
+import app.sorakurabe.data.SoraAIService
+import app.sorakurabe.data.Source
+import app.sorakurabe.data.SourceResult
 import app.sorakurabe.data.WeekDay
 import app.sorakurabe.data.WeatherRepository
 import app.sorakurabe.data.cityOf
@@ -48,11 +58,13 @@ enum class Feed(val staleMs: Long) {
     RADAR(5 * 60_000L),
     /** 警報・天気概況・生活指数・日の出入り */
     EXTRAS(10 * 60_000L),
+    /** 気圧・体感温度・UV (Open-Meteo) */
+    PRESSURE(15 * 60_000L),
 }
 
 /** 画面下のタブ。先頭の feed がその画面の主データ */
 enum class Tab(val label: String, val feeds: List<Feed>) {
-    TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS)),
+    TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE)),
     RADAR("レーダー", listOf(Feed.RADAR)),
 }
 
@@ -82,6 +94,13 @@ data class UiState(
     val weekly: FeedState<Bundle<List<WeekDay>>> = FeedState(),
     val radar: FeedState<Nowcast> = FeedState(),
     val extras: FeedState<Extras> = FeedState(),
+    val pressure: FeedState<PressureForecast> = FeedState(),
+    val aiBriefing: String? = null,
+    val aiBriefingCityId: String? = null,
+    val aiBriefingLoading: Boolean = false,
+    val aiBriefingError: String? = null,
+    val aiChatMessages: List<SoraAIMessage> = emptyList(),
+    val aiChatLoading: Boolean = false,
     /** 現在地を調べている */
     val locating: Boolean = false,
     /** 登録地点 */
@@ -98,7 +117,35 @@ data class UiState(
         Feed.WEEKLY -> weekly
         Feed.RADAR -> radar
         Feed.EXTRAS -> extras
+        Feed.PRESSURE -> pressure
     }
+
+    val consensusReport: ConsensusReport?
+        get() = ConsensusAnalyzer.analyze(overview.data, hourly.data)
+
+    val clothingAdvice: ClothingAdvice?
+        get() {
+            val ov = overview.data?.results.orEmpty()
+            val ok = Source.entries.associateWith { (ov[it] as? SourceResult.Ok)?.data }
+            val cur = ok[Source.TENKI]?.current?.takeIf { it.temp != null } ?: ok[Source.WEATHERNEWS]?.current
+            val todays = ok.values.mapNotNull { it?.days?.firstOrNull() }
+            val highs = todays.mapNotNull { it.high }
+            val lows = todays.mapNotNull { it.low }
+            val avgHigh = if (highs.isNotEmpty()) highs.sum() / highs.size else null
+            val avgLow = if (lows.isNotEmpty()) lows.sum() / lows.size else null
+            val hr = hourly.data?.results.orEmpty()
+            val wind = cur?.wind
+                ?: (hr[Source.WEATHERNEWS] as? SourceResult.Ok)?.data?.points?.firstOrNull()?.wind
+                ?: (hr[Source.TENKI] as? SourceResult.Ok)?.data?.points?.firstOrNull()?.wind
+            return ComfortCalculator.evaluate(
+                temp = cur?.temp,
+                humidity = cur?.humidity,
+                windMs = wind,
+                openMeteoApparent = pressure.data?.currentApparentTemp,
+                dailyHigh = avgHigh,
+                dailyLow = avgLow,
+            )
+        }
 
     /** 今のタブの主データ */
     val primary: FeedState<*> get() = stateOf(tab.feeds.first())
@@ -122,6 +169,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state
 
     private val jobs = mutableMapOf<Feed, Job>()
+    private var aiBriefingJob: Job? = null
 
     private var locatedAt = 0L
 
@@ -230,8 +278,9 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         if (id == _state.value.city.id) return
         prefs.edit().putString(KEY_CITY, id).apply()
         val c = _state.value.places.firstOrNull { it.id == id } ?: cityOf(id)
-        _state.update { it.copy(city = c) }
+        _state.update { it.copy(city = c, aiBriefing = null, aiBriefingCityId = null, aiChatMessages = emptyList()) }
         Feed.entries.forEach { jobs.remove(it)?.cancel() }
+        aiBriefingJob?.cancel()
         loadTab(force = true)
     }
 
@@ -280,12 +329,16 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
                     Feed.WEEKLY -> WeatherRepository.weekly(city)
                     Feed.RADAR -> withTimeout(25_000) { NowcastRepository.load(city) }
                     Feed.EXTRAS -> withTimeout(25_000) { ExtrasRepository.load(getApplication(), city) }
+                    Feed.PRESSURE -> withTimeout(15_000) { PressureRepository.fetch(city) }
                 }
                 if (_state.value.city.id == city.id) {
                     set(f) { FeedState(data, false, null, System.currentTimeMillis(), city.id) }
                 }
                 // 地域を変えた・更新したら、ホーム画面のウィジェットも合わせる
-                if (f == Feed.OVERVIEW) launch(Dispatchers.IO) { runCatching { WidgetRenderer.updateAll(getApplication()) } }
+                if (f == Feed.OVERVIEW) {
+                    launch(Dispatchers.IO) { runCatching { WidgetRenderer.updateAll(getApplication()) } }
+                    loadAIBriefing(force = false)
+                }
             } catch (e: CancellationException) {
                 if (e is kotlinx.coroutines.TimeoutCancellationException) fail(f, "タイムアウト") else throw e
             } catch (e: UnknownHostException) {
@@ -307,6 +360,73 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
             Feed.WEEKLY -> s.copy(weekly = fn(s.weekly as FeedState<Any?>) as FeedState<Bundle<List<WeekDay>>>)
             Feed.RADAR -> s.copy(radar = fn(s.radar as FeedState<Any?>) as FeedState<Nowcast>)
             Feed.EXTRAS -> s.copy(extras = fn(s.extras as FeedState<Any?>) as FeedState<Extras>)
+            Feed.PRESSURE -> s.copy(pressure = fn(s.pressure as FeedState<Any?>) as FeedState<PressureForecast>)
+        }
+    }
+
+    private fun buildAIContext(): String {
+        val st = _state.value
+        val lines = mutableListOf("地点: ${st.city.name}")
+        st.overview.data?.results?.forEach { (s, res) ->
+            val ov = (res as? SourceResult.Ok)?.data ?: return@forEach
+            ov.current?.temp?.let { t ->
+                lines += "${s.short}現在: ${ov.current.weather.orEmpty()} ${"%.1f".format(t)}℃ 湿度${ov.current.humidity?.toInt()?.let { "$it%" } ?: "不明"}"
+            }
+            ov.days.firstOrNull()?.let { d ->
+                val maxPop = d.precip.filterNotNull().maxOrNull()
+                lines += "${s.short}今日: ${d.weather} 最高${d.high?.let { "${it}℃" } ?: "—"} 最低${d.low?.let { "${it}℃" } ?: "—"} 最大降水確率${maxPop?.let { "$it%" } ?: "—"}"
+            }
+        }
+        st.consensusReport?.let { c -> lines += "3社一致度: ${c.score}% (${c.headline}: ${c.detail})" }
+        st.clothingAdvice?.let { cl ->
+            lines += "体感温度: ${"%.1f".format(cl.feelsLike)}℃ おすすめ服装: ${cl.title}"
+            cl.heatstroke?.let { lines += "熱中症警戒: ${it.label}" }
+        }
+        st.pressure.data?.let { p ->
+            lines += "気圧: 現在${p.currentHpa?.let { "%.1fhPa".format(it) } ?: "不明"} 6時間最大変化${"%.1fhPa".format(p.maxDrop6h)} リスク:${p.risk.label}"
+        }
+        st.extras.data?.alerts?.takeIf { it.isNotEmpty() }?.let { al ->
+            lines += "気象庁警報注意報: ${al.joinToString("・") { it.name }}"
+        }
+        return lines.joinToString("\n")
+    }
+
+    fun loadAIBriefing(force: Boolean = false) {
+        if (!SoraAIService.isConfigured) return
+        val st = _state.value
+        if (st.overview.data == null) return
+        if (!force && st.aiBriefingCityId == st.city.id && st.aiBriefing != null) return
+        aiBriefingJob?.cancel()
+        val targetId = st.city.id
+        val ctx = buildAIContext()
+        _state.update { it.copy(aiBriefingLoading = true, aiBriefingError = null) }
+        aiBriefingJob = viewModelScope.launch {
+            try {
+                val text = SoraAIService.generateBriefing(targetId, ctx, force)
+                if (_state.value.city.id == targetId) {
+                    _state.update { it.copy(aiBriefing = text, aiBriefingCityId = targetId, aiBriefingLoading = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBriefingLoading = false, aiBriefingError = e.message) }
+            }
+        }
+    }
+
+    fun askSoraAI(question: String) {
+        val q = question.trim()
+        if (q.isEmpty() || _state.value.aiChatLoading) return
+        val history = _state.value.aiChatMessages
+        val ctx = buildAIContext()
+        _state.update { it.copy(aiChatMessages = it.aiChatMessages + SoraAIMessage(true, q), aiChatLoading = true) }
+        viewModelScope.launch {
+            val reply = try {
+                SoraAIService.ask(q, ctx, history)
+            } catch (e: Exception) {
+                "ごめんなさい、うまく取得できませんでした（${e.message}）"
+            }
+            _state.update { it.copy(aiChatMessages = it.aiChatMessages + SoraAIMessage(false, reply), aiChatLoading = false) }
         }
     }
 
