@@ -23,11 +23,18 @@ public struct TodayView: View {
                     AlertStripView(alerts: alerts, area: ex.alertArea, class20: ex.alertCode)
                 }
 
-                // ソラAI 今日のひとこと（NVIDIA NIM）
-                SoraAICardView(vm: vm)
-
-                // 4セグメント比較カード（5分 / 1時間 / 今日明日 / 週間）
+                // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
                 ForecastComparisonCard(vm: vm, onOpenRadar: onOpenRadar)
+
+                // 各社比較の下に傘判定・洗濯指数カード
+                if let hourly = vm.hourly.data {
+                    UmbrellaCard(results: hourly.results)
+                    LaundryCard(
+                        results: hourly.results,
+                        city: vm.city,
+                        obsHumidity: currentHumidity()
+                    )
+                }
 
                 // 3社 気温推移インタラクティブグラフ (Swift Charts)
                 if let hourly = vm.hourly.data {
@@ -47,14 +54,11 @@ public struct TodayView: View {
                 // 詳細気象メトリクスグリッド（湿度・露点・風・気圧・UV・体感・日の出入）
                 WeatherMetricsGridView(vm: vm)
 
-                // 傘判定・洗濯指数カード
-                if let hourly = vm.hourly.data {
-                    UmbrellaCard(results: hourly.results)
-                    LaundryCard(
-                        results: hourly.results,
-                        city: vm.city,
-                        obsHumidity: currentHumidity()
-                    )
+                // 全国の地震・警報サマリー
+                if let dis = vm.disaster.data {
+                    DisasterSummaryCardView(bundle: dis) {
+                        vm.selectTab(.news)
+                    }
                 }
 
                 // 生活指数・日の出入り・天気概況

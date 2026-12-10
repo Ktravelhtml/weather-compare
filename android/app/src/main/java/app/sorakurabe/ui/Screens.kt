@@ -27,10 +27,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -269,7 +271,11 @@ fun App(vm: WeatherViewModel) {
         Column(Modifier.padding(pad).fillMaxSize()) {
         UpdateBanner(update)
         PullToRefreshBox(
-            isRefreshing = st.anyLoading && (if (st.tab == Tab.NEWS) st.news.data != null else st.primary?.data != null),
+            isRefreshing = st.anyLoading && (when (st.tab) {
+                Tab.NEWS -> st.news.data != null
+                Tab.AI -> st.aiBriefing != null
+                else -> st.primary?.data != null
+            }),
             onRefresh = vm::refresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
@@ -277,7 +283,12 @@ fun App(vm: WeatherViewModel) {
                 Tab.NEWS -> NewsTab(
                     st = st,
                     onOpenArticle = { article = it },
-                    onRetry = { vm.loadNews(force = true) },
+                    onRetry = { vm.loadNews(force = true); vm.loadDisaster(force = true) },
+                )
+                Tab.AI -> SoraAITab(
+                    st = st,
+                    onRefreshBriefing = { vm.loadAIBriefing(force = true) },
+                    onAsk = vm::askSoraAI,
                 )
                 else -> {
                     val cur = st.primary
@@ -293,8 +304,7 @@ fun App(vm: WeatherViewModel) {
                             onRetry = vm::refresh,
                             onSeg = vm::selectSeg,
                             onOpenRadar = { vm.selectTab(Tab.RADAR) },
-                            onRefreshAI = { vm.loadAIBriefing(force = true) },
-                            onAskAI = vm::askSoraAI,
+                            onOpenDisaster = { vm.selectTab(Tab.NEWS) },
                         )
                         else -> RadarTab(st.radar.data!!, st.city)
                     }
@@ -344,11 +354,15 @@ private fun Tab.icon(selected: Boolean) = when (this) {
     Tab.TODAY -> if (selected) Icons.Filled.WbSunny else Icons.Outlined.WbSunny
     Tab.RADAR -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
     Tab.NEWS -> if (selected) Icons.Filled.Newspaper else Icons.Outlined.Newspaper
+    Tab.AI -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
 }
 
 private fun subtitle(st: UiState): String {
+    if (st.tab == Tab.AI) {
+        return "ソラAI · ${st.city.name}の3社比較アドバイス"
+    }
     if (st.tab == Tab.NEWS) {
-        val fetched = st.news.data?.fetchedAt ?: return if (st.news.loading) "読み込み中…" else "気象ニュース"
+        val fetched = st.news.data?.fetchedAt ?: return if (st.news.loading) "読み込み中…" else "気象ニュース・防災"
         return "${Instant.ofEpochMilli(fetched).atZone(JST).format(HHMM)} 更新"
     }
     if (st.tab == Tab.RADAR) {
@@ -500,8 +514,7 @@ private fun TodayTab(
     onRetry: () -> Unit,
     onSeg: (Seg) -> Unit,
     onOpenRadar: () -> Unit,
-    onRefreshAI: () -> Unit,
-    onAskAI: (String) -> Unit,
+    onOpenDisaster: () -> Unit,
 ) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
@@ -516,21 +529,7 @@ private fun TodayTab(
             if (!ex.alerts.isNullOrEmpty()) item { Column { AlertStrip(ex.alerts, ex.alertArea, ex.alertCode) } }
         }
         item { NowCard(ok) }
-        st.consensusReport?.let { rep -> item { ConsensusCard(rep) } }
-        item {
-            SoraAICard(
-                cityName = st.city.name,
-                briefing = st.aiBriefing,
-                loading = st.aiBriefingLoading,
-                error = st.aiBriefingError,
-                chatMessages = st.aiChatMessages,
-                chatLoading = st.aiChatLoading,
-                onRefresh = onRefreshAI,
-                onAsk = onAskAI,
-            )
-        }
-        st.hourly.data?.let { h -> item { UmbrellaCard(h.results) } }
-        // 5分ごと／1時間ごと／今日明日／週間 を1枚のカードの中で切り替える
+        // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
         item {
             ElevatedCard {
                 SegTabs(st.seg, onSeg)
@@ -547,6 +546,9 @@ private fun TodayTab(
                 }
             }
         }
+        // 各社比較の下に傘判定
+        st.hourly.data?.let { h -> item { UmbrellaCard(h.results) } }
+        st.consensusReport?.let { rep -> item { ConsensusCard(rep) } }
         st.hourly.data?.let { h ->
             item { LaundryCard(h.results, st.city, ok.values.firstNotNullOfOrNull { it?.current?.humidity }) }
         }
@@ -588,6 +590,9 @@ private fun TodayTab(
                     ObservationRow(s, ok[s]?.current, results[s] is SourceResult.Failed)
                 }
             }
+        }
+        st.disaster.data?.let { dis ->
+            item { DisasterSummaryCard(dis, onOpenAll = onOpenDisaster) }
         }
         item { SectionTitle("出典") }
         item {

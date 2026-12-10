@@ -14,6 +14,8 @@ import app.sorakurabe.data.ClothingAdvice
 import app.sorakurabe.data.ComfortCalculator
 import app.sorakurabe.data.ConsensusAnalyzer
 import app.sorakurabe.data.ConsensusReport
+import app.sorakurabe.data.DisasterBundle
+import app.sorakurabe.data.DisasterRepository
 import app.sorakurabe.data.NowcastRepository
 import app.sorakurabe.data.NewsBundle
 import app.sorakurabe.data.NewsRepository
@@ -69,6 +71,7 @@ enum class Tab(val label: String, val feeds: List<Feed>) {
     TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE)),
     RADAR("レーダー", listOf(Feed.RADAR)),
     NEWS("ニュース", emptyList()),
+    AI("ソラAI", emptyList()),
 }
 
 /** 天気画面のカード内の切り替え（ウェザーニュースのアプリと同じ並び） */
@@ -107,6 +110,7 @@ data class UiState(
     val extras: FeedState<Extras> = FeedState(),
     val pressure: FeedState<PressureForecast> = FeedState(),
     val news: NewsState = NewsState(),
+    val disaster: FeedState<DisasterBundle> = FeedState(),
     val aiBriefing: String? = null,
     val aiBriefingCityId: String? = null,
     val aiBriefingLoading: Boolean = false,
@@ -163,7 +167,10 @@ data class UiState(
     val primary: FeedState<*>? get() = tab.feeds.firstOrNull()?.let { stateOf(it) }
     /** いま画面に出ているデータ */
     val activeFeeds: List<Feed> get() = if (tab == Tab.TODAY) (tab.feeds + seg.feed).distinct() else tab.feeds
-    val anyLoading: Boolean get() = activeFeeds.any { stateOf(it).loading } || (tab == Tab.NEWS && news.loading)
+    val anyLoading: Boolean get() =
+        activeFeeds.any { stateOf(it).loading } ||
+            (tab == Tab.NEWS && (news.loading || disaster.loading)) ||
+            (tab == Tab.AI && aiBriefingLoading)
 }
 
 class WeatherViewModel(app: Application) : AndroidViewModel(app) {
@@ -183,6 +190,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     private val jobs = mutableMapOf<Feed, Job>()
     private var aiBriefingJob: Job? = null
     private var newsJob: Job? = null
+    private var disasterJob: Job? = null
 
     private var locatedAt = 0L
 
@@ -195,6 +203,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
             loadTab(force = true)
         }
         loadNews(force = true)
+        loadDisaster(force = true)
     }
 
     private fun initialCity(): City = CityPrefs.current(getApplication())
@@ -300,7 +309,14 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(tab: Tab) {
         _state.update { it.copy(tab = tab) }
-        if (tab == Tab.NEWS) loadNews(force = false) else loadTab(force = false)
+        when (tab) {
+            Tab.NEWS -> {
+                loadNews(force = false)
+                loadDisaster(force = false)
+            }
+            Tab.AI -> loadAIBriefing(force = false)
+            else -> loadTab(force = false)
+        }
     }
 
     fun selectSeg(seg: Seg) {
@@ -310,13 +326,22 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 手動更新。サイトへのアクセスは PageCache が5分に1回までに抑える */
     fun refresh() {
-        if (_state.value.tab == Tab.NEWS) {
-            loadNews(force = true)
-            return
+        when (_state.value.tab) {
+            Tab.NEWS -> {
+                loadNews(force = true)
+                loadDisaster(force = true)
+                return
+            }
+            Tab.AI -> {
+                loadAIBriefing(force = true)
+                return
+            }
+            else -> {}
         }
         // 現在地のときは位置も取り直す（市区町村が変われば、その先で読み直す）
         if (_state.value.isHere && hasLocationPermission()) refreshLocation()
         loadTab(force = true)
+        loadDisaster(force = false)
     }
 
     /** 画面に戻ったとき・表示中の定期確認で、古くなっていれば更新 */
@@ -325,6 +350,26 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.isHere && hasLocationPermission() && System.currentTimeMillis() - locatedAt >= 15 * 60_000L) refreshLocation()
         loadTab(force = false)
         loadNews(force = false)
+        loadDisaster(force = false)
+    }
+
+    fun loadDisaster(force: Boolean = false) {
+        if (disasterJob?.isActive == true) return
+        val cur = _state.value.disaster
+        if (!force && cur.data != null && System.currentTimeMillis() - cur.loadedAt < DisasterRepository.TTL_MS) return
+        _state.update { it.copy(disaster = it.disaster.copy(loading = true, error = null)) }
+        disasterJob = viewModelScope.launch {
+            try {
+                val bundle = withTimeout(20_000) { DisasterRepository.load(force = force) }
+                _state.update { it.copy(disaster = FeedState(bundle, false, null, System.currentTimeMillis(), null)) }
+            } catch (e: CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException) {
+                    _state.update { it.copy(disaster = it.disaster.copy(loading = false, error = "タイムアウト", loadedAt = System.currentTimeMillis())) }
+                } else throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(disaster = it.disaster.copy(loading = false, error = e.message ?: "取得に失敗しました", loadedAt = System.currentTimeMillis())) }
+            }
+        }
     }
 
     fun loadNews(force: Boolean = false) {

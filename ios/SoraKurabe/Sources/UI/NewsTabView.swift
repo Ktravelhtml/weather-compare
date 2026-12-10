@@ -4,6 +4,7 @@ private enum NewsFilterOption: String, CaseIterable, Identifiable {
     case all
     case weathernews
     case tenki
+    case disaster
 
     var id: String { rawValue }
 
@@ -12,12 +13,13 @@ private enum NewsFilterOption: String, CaseIterable, Identifiable {
         case .all: return "すべて"
         case .weathernews: return "ウェザーニュース"
         case .tenki: return "tenki.jp"
+        case .disaster: return "地震・警報"
         }
     }
 
     var sourceKey: String? {
         switch self {
-        case .all: return nil
+        case .all, .disaster: return nil
         case .weathernews: return "weathernews"
         case .tenki: return "tenki"
         }
@@ -61,7 +63,18 @@ public struct NewsTabView: View {
                         }
                     }
 
-                    if vm.news.data == nil && vm.news.loading {
+                    if filter == .disaster {
+                        if let dis = vm.disaster.data {
+                            DisasterFullSectionView(bundle: dis)
+                        } else if vm.disaster.loading {
+                            ProgressView("地震・警報を取得中...")
+                                .frame(maxWidth: .infinity, minHeight: 200)
+                        } else {
+                            Button("地震・警報を再取得") { vm.loadDisaster(force: true) }
+                                .liquidGlassButton()
+                                .frame(maxWidth: .infinity, minHeight: 160)
+                        }
+                    } else if vm.news.data == nil && vm.news.loading {
                         ProgressView("気象ニュースを取得中...")
                             .frame(maxWidth: .infinity, minHeight: 200)
                     } else if vm.news.data == nil, let err = vm.news.error {
@@ -210,5 +223,163 @@ public struct NewsTabView: View {
         }
         .padding(14)
         .liquidGlassCard(cornerRadius: 20)
+    }
+}
+
+// MARK: - 全国の地震・警報ビュー（Yahoo!災害リンク付き）
+
+public struct DisasterSummaryCardView: View {
+    @Environment(\.openURL) private var openURL
+    let bundle: DisasterBundle
+    let onOpenAll: () -> Void
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("全国の地震・警報", systemImage: "exclamationmark.shield.fill")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Button("一覧を見る", action: onOpenAll)
+                    .font(.caption.weight(.semibold))
+            }
+
+            if let q = bundle.quakes.first {
+                Button {
+                    if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
+                } label: {
+                    HStack(spacing: 10) {
+                        QuakeIntensityPill(intensity: q.maxIntensity)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(q.epicenter)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("\(q.timeText) · M\(q.magnitude) · Yahoo!地震 ↗")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
+            } label: {
+                HStack {
+                    Text(bundle.warnings.isEmpty ? "現在、全国の警報・注意報はありません" : "全国 \(bundle.warnings.count)地域で警報・注意報を発表中")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("Yahoo!警報 ↗")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 24)
+    }
+}
+
+private struct DisasterFullSectionView: View {
+    @Environment(\.openURL) private var openURL
+    let bundle: DisasterBundle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("最新の地震情報").font(.subheadline.weight(.bold))
+                    Spacer()
+                    Button("Yahoo!地震 ↗") {
+                        if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                if bundle.quakes.isEmpty {
+                    Text("最近の地震情報はありません").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(bundle.quakes) { q in
+                        Button {
+                            if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                QuakeIntensityPill(intensity: q.maxIntensity)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(q.epicenter).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                    Text("\(q.timeText) · マグニチュード \(q.magnitude)").font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+            .liquidGlassCard(cornerRadius: 22)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("各地の警報・注意報（\(bundle.warnings.count)地域）").font(.subheadline.weight(.bold))
+                    Spacer()
+                    Button("Yahoo!警報 ↗") {
+                        if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                if bundle.warnings.isEmpty {
+                    Text("現在、発表中の警報・注意報はありません").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(bundle.warnings.prefix(25)) { pref in
+                        let col: Color = pref.maxLevel >= 5 ? .purple : (pref.maxLevel >= 3 ? .red : .orange)
+                        Button {
+                            if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(pref.areaName).font(.caption.weight(.bold)).foregroundStyle(.primary)
+                                Text(pref.alerts.map(\.name).joined(separator: "・"))
+                                    .font(.caption2)
+                                    .foregroundStyle(col)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(16)
+            .liquidGlassCard(cornerRadius: 22)
+        }
+    }
+}
+
+private struct QuakeIntensityPill: View {
+    let intensity: String
+
+    private var bg: Color {
+        if intensity.hasPrefix("6") || intensity.hasPrefix("7") { return Color(red: 0.72, green: 0.11, blue: 0.11) }
+        if intensity.hasPrefix("5") { return Color(red: 0.85, green: 0.26, blue: 0.08) }
+        if intensity.hasPrefix("4") { return .orange }
+        if intensity.hasPrefix("3") { return Color(red: 0.85, green: 0.65, blue: 0.05) }
+        return .blue
+    }
+
+    var body: some View {
+        Text("震度\(intensity)")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bg))
     }
 }

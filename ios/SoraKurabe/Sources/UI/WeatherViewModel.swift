@@ -23,6 +23,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
     case today
     case radar
     case news
+    case ai
 
     public var id: String { rawValue }
 
@@ -31,6 +32,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         case .today: return "天気"
         case .radar: return "レーダー"
         case .news: return "ニュース"
+        case .ai: return "ソラAI"
         }
     }
 
@@ -39,6 +41,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         case .today: return "cloud.sun.fill"
         case .radar: return "dot.radiowaves.left.and.right"
         case .news: return "newspaper.fill"
+        case .ai: return "sparkles"
         }
     }
 
@@ -47,6 +50,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         case .today: return [.overview, .hourly, .extras, .pressure]
         case .radar: return [.radar]
         case .news: return []
+        case .ai: return []
         }
     }
 }
@@ -100,6 +104,7 @@ public final class WeatherViewModel {
     public var extras = FeedState<Extras>()
     public var pressure = FeedState<PressureForecast>()
     public var news = FeedState<NewsBundle>()
+    public var disaster = FeedState<DisasterBundle>()
 
     public var aiBriefing: String? = nil
     public var aiBriefingCityId: String? = nil
@@ -117,6 +122,7 @@ public final class WeatherViewModel {
 
     private var tasks: [Feed: Task<Void, Never>] = [:]
     private var newsTask: Task<Void, Never>? = nil
+    private var disasterTask: Task<Void, Never>? = nil
     private var locatedAt: Date? = nil
 
     public init() {
@@ -131,6 +137,7 @@ public final class WeatherViewModel {
             loadActiveFeeds(force: true)
         }
         loadNews(force: true)
+        loadDisaster(force: true)
     }
 
     public var isHere: Bool { city.id == HERE_ID }
@@ -145,7 +152,8 @@ public final class WeatherViewModel {
     }
 
     public var anyLoading: Bool {
-        if tab == .news && news.loading { return true }
+        if tab == .news && (news.loading || disaster.loading) { return true }
+        if tab == .ai && aiBriefingLoading { return true }
         return activeFeeds.contains { feed in
             switch feed {
             case .overview: return overview.loading
@@ -177,8 +185,9 @@ public final class WeatherViewModel {
         case .today: fetchedAt = overview.data?.fetchedAt ?? hourly.data?.fetchedAt
         case .radar: fetchedAt = radar.data?.fetchedAt
         case .news: fetchedAt = news.data?.fetchedAt
+        case .ai: return "\(city.name)のAI分析"
         }
-        guard let fetchedAt else { return tab == .news ? "気象ニュース" : "3サイト比較" }
+        guard let fetchedAt else { return tab == .news ? "気象ニュース・防災" : "3サイト比較" }
         let t = SimpleDateTime(from: fetchedAt).hhmm
         return "\(t) 更新"
     }
@@ -317,9 +326,13 @@ public final class WeatherViewModel {
 
     public func selectTab(_ newTab: AppTab) {
         tab = newTab
-        if newTab == .news {
+        switch newTab {
+        case .news:
             loadNews(force: false)
-        } else {
+            loadDisaster(force: false)
+        case .ai:
+            loadAIBriefing(force: false)
+        default:
             loadActiveFeeds(force: false)
         }
     }
@@ -428,13 +441,20 @@ public final class WeatherViewModel {
     public func refresh() async {
         if tab == .news {
             loadNews(force: true)
+            loadDisaster(force: true)
             await newsTask?.value
+            await disasterTask?.value
+            return
+        }
+        if tab == .ai {
+            loadAIBriefing(force: true)
             return
         }
         if isHere && LocationService.shared.hasPermission {
             refreshLocation()
         }
         loadActiveFeeds(force: true)
+        loadDisaster(force: false)
         // 主要フィードの完了を待つ（Pull-to-refresh のインジケータ用）
         for feed in activeFeeds {
             await tasks[feed]?.value
@@ -449,6 +469,23 @@ public final class WeatherViewModel {
         }
         loadActiveFeeds(force: false)
         loadNews(force: false)
+        loadDisaster(force: false)
+    }
+
+    public func loadDisaster(force: Bool = false) {
+        if let existing = disasterTask, !existing.isCancelled { return }
+        if !force, let loaded = disaster.loadedAt, disaster.data != nil,
+           Date().timeIntervalSince(loaded) < DisasterRepository.ttlSeconds {
+            return
+        }
+        disaster.loading = true
+        disaster.error = nil
+        disasterTask = Task {
+            defer { disasterTask = nil }
+            let bundle = await DisasterRepository.load(force: force)
+            guard !Task.isCancelled else { return }
+            disaster = FeedState(data: bundle, loading: false, error: nil, loadedAt: Date(), cityId: nil)
+        }
     }
 
     public func loadNews(force: Bool = false) {

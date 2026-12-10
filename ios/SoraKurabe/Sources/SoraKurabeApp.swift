@@ -46,6 +46,13 @@ struct SoraKurabeApp: App {
                         }
                         .scrollContentBackground(.hidden)
                     }
+
+                    Tab(AppTab.ai.label, systemImage: AppTab.ai.systemImage, value: AppTab.ai) {
+                        NavigationStack {
+                            SoraAITabView(vm: vm)
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
                 }
                 .liquidTabBarMinimizeOnScroll()
             }
