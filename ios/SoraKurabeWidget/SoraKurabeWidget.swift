@@ -12,6 +12,10 @@ struct WeatherWidgetEntry: TimelineEntry {
     let sourceSummaries: [(WeatherSource, String, String)]
 }
 
+private struct TimelineCompletionBox: @unchecked Sendable {
+    let complete: (Timeline<WeatherWidgetEntry>) -> Void
+}
+
 struct WeatherWidgetProvider: TimelineProvider {
     func placeholder(in context: Context) -> WeatherWidgetEntry {
         WeatherWidgetEntry(
@@ -35,6 +39,7 @@ struct WeatherWidgetProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WeatherWidgetEntry>) -> Void) {
+        let box = TimelineCompletionBox(complete: completion)
         Task {
             let city = CityPrefs.currentCity()
             let bundle = await WeatherRepository.overview(city: city)
@@ -67,7 +72,7 @@ struct WeatherWidgetProvider: TimelineProvider {
                 sourceSummaries: summaries
             )
             let nextRefresh = Date(timeIntervalSinceNow: 30 * 60)
-            completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+            box.complete(Timeline(entries: [entry], policy: .after(nextRefresh)))
         }
     }
 }
