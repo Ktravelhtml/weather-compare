@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ソラクラベ</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="bar">
+      <h1 class="title"><img src="/icon.svg" alt="" width="28" height="28" class="logo">ソラクラベ</h1>
+      <label class="city-label">
+        <span class="visually-hidden">都市</span>
+        <select id="city" aria-label="都市を選択"></select>
+      </label>
+      <button type="button" id="refresh" class="btn">更新</button>
+      <div class="meta" aria-live="polite">
+        <span id="loading" class="loading" hidden><span class="spinner" aria-hidden="true"></span>読み込み中…</span>
+        <span id="fetched-at" class="fetched-at"></span>
+        <span id="cached" class="badge badge-cache" hidden>キャッシュ</span>
+      </div>
+    </div>
+    <p id="summary" class="summary" hidden></p>
+  </header>
+
+  <div id="global-error" class="global-error" role="alert" hidden>
+    <span id="global-error-text"></span>
+    <button type="button" id="global-retry" class="btn">再試行</button>
+  </div>
+
+  <main id="columns" class="columns" aria-busy="true">
+    <!-- 初回はスケルトン -->
+    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+  </main>
+
+  <footer class="app-footer">
+    データ出典: ウェザーニュース / Yahoo!天気 / tenki.jp（各カラムのリンク先）。個人利用。
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

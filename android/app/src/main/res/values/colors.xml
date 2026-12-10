@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_background">#1F2937</color>
+    <color name="window_bg">#FFFFFF</color>
+    <color name="widget_bg">#F2F4FA</color>
+    <color name="widget_text">#1B1C20</color>
+    <color name="widget_sub">#5F6270</color>
+    <color name="widget_high">#D93A3A</color>
+    <color name="widget_low">#2F6FE4</color>
+</resources>

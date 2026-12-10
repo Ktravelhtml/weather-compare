@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ソラクラベ</string>
+    <string name="widget_desc">今の気温と今日の最高・最低（3サイトの幅）</string>
+    <string name="channel_rain">雨の通知</string>
+</resources>

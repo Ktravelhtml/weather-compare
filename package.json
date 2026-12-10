@@ -1,0 +1,14 @@
+{
+  "name": "weather-compare",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ウェザーニュース / Yahoo!天気 / tenki.jp の今日・明日を横並び比較する個人用アプリ",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "sample": "node scripts/fetch-sample.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,85 @@
+name: iOS Native Build (SwiftUI / Liquid Glass)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        type: choice
+        default: Release
+        options:
+          - Release
+          - Debug
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Run unit tests on iOS Simulator
+        working-directory: ios
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)['devices']
+          for runtime in sorted(data.keys(), reverse=True):
+              if 'iOS' not in runtime: continue
+              for d in data[runtime]:
+                  if 'iPhone' in d['name'] and d.get('isAvailable'):
+                      print(d['udid'])
+                      sys.exit(0)
+          ")
+          echo "Using Simulator UDID: $SIM_ID"
+          xcodebuild test \
+            -project SoraKurabe.xcodeproj \
+            -scheme SoraKurabe \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned iOS app (.ipa)
+        working-directory: ios
+        run: |
+          CONFIG="${{ inputs.configuration || 'Release' }}"
+          xcodebuild build \
+            -project SoraKurabe.xcodeproj \
+            -scheme SoraKurabe \
+            -configuration "$CONFIG" \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          APP_PATH="build/Build/Products/${CONFIG}-iphoneos/SoraKurabe.app"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -q SoraKurabe-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoraKurabe-iOS-unsigned-ipa
+          path: ios/SoraKurabe-unsigned.ipa
+          retention-days: 14

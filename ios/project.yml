@@ -1,0 +1,114 @@
+name: SoraKurabe
+options:
+  bundleIdPrefix: app.sorakurabe
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+
+targets:
+  SoraKurabe:
+    type: application
+    platform: iOS
+    sources:
+      - path: SoraKurabe/Sources
+      - path: SoraKurabe/Resources
+        buildPhase: resources
+    info:
+      path: SoraKurabe/Info.plist
+      properties:
+        CFBundleDisplayName: ソラクラベ
+        CFBundleName: SoraKurabe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocationWhenInUseUsageDescription: 現在地の天気予報と雨雲レーダーを表示するために位置情報を使用します。
+        BGTaskSchedulerPermittedIdentifiers:
+          - app.sorakurabe.raincheck
+        UIBackgroundModes:
+          - fetch
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sorakurabe.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: SoraKurabe/Info.plist
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - target: SoraKurabeWidget
+        embed: true
+
+  SoraKurabeWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SoraKurabeWidget
+      - path: SoraKurabe/Sources/Data/Models.swift
+      - path: SoraKurabe/Sources/Data/WeatherClassifier.swift
+      - path: SoraKurabe/Sources/Data/PageCache.swift
+      - path: SoraKurabe/Sources/Data/Parsers.swift
+      - path: SoraKurabe/Sources/Data/WeatherRepository.swift
+      - path: SoraKurabe/Sources/Data/Municipalities.swift
+      - path: SoraKurabe/Sources/Data/CityPrefs.swift
+      - path: SoraKurabe/Sources/UI/WeatherGlyphView.swift
+      - path: SoraKurabe/Resources/municipalities.tsv
+        buildPhase: resources
+    info:
+      path: SoraKurabeWidget/Info.plist
+      properties:
+        CFBundleDisplayName: ソラクラベ ウィジェット
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sorakurabe.ios.widget
+        INFOPLIST_FILE: SoraKurabeWidget/Info.plist
+        SKIP_INSTALL: YES
+        SWIFT_STRICT_CONCURRENCY: minimal
+
+  SoraKurabeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SoraKurabeTests
+    dependencies:
+      - target: SoraKurabe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sorakurabe.ios.tests
+        SWIFT_STRICT_CONCURRENCY: minimal
+
+schemes:
+  SoraKurabe:
+    build:
+      targets:
+        SoraKurabe: all
+        SoraKurabeWidget: all
+        SoraKurabeTests: [test]
+    test:
+      targets:
+        - SoraKurabeTests

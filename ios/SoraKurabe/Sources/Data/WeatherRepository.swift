@@ -1,0 +1,79 @@
+import Foundation
+
+public enum WeatherRepository {
+    public static func overview(city: City) async -> WeatherBundle<Overview> {
+        await load(urlOf: { city.overviewURL(for: $0) }) { source, html, today in
+            switch source {
+            case .weathernews: return try WeathernewsParser.overview(html: html, today: today)
+            case .yahoo: return try YahooParser.overview(html: html, today: today)
+            case .tenki: return try TenkiParser.overview(html: html, today: today)
+            }
+        }
+    }
+
+    public static func hourly(city: City) async -> WeatherBundle<HourlyForecast> {
+        await load(urlOf: { city.hourlyURL(for: $0) }, mobile: { $0 == .yahoo }) { source, html, today in
+            switch source {
+            case .weathernews: return try WeathernewsParser.hourly(html: html, today: today)
+            case .yahoo: return try YahooParser.hourly(html: html, today: today)
+            case .tenki: return try TenkiParser.hourly(html: html)
+            }
+        }
+    }
+
+    public static func weekly(city: City) async -> WeatherBundle<[WeekDay]> {
+        await load(urlOf: { city.weeklyURL(for: $0) }) { source, html, today in
+            switch source {
+            case .weathernews: return try WeathernewsParser.weekly(html: html, today: today)
+            case .yahoo: return try YahooParser.weekly(html: html, today: today)
+            case .tenki: return try TenkiParser.weekly(html: html, today: today)
+            }
+        }
+    }
+
+    private static func load<T: Sendable>(
+        urlOf: @escaping @Sendable (WeatherSource) -> String,
+        mobile: @escaping @Sendable (WeatherSource) -> Bool = { _ in false },
+        parse: @escaping @Sendable (WeatherSource, String, SimpleDate) throws -> T
+    ) async -> WeatherBundle<T> {
+        let today = JST.today()
+        return await withTaskGroup(of: (WeatherSource, PageCache.Page?, SourceResult<T>).self) { group in
+            for source in WeatherSource.allCases {
+                group.addTask {
+                    do {
+                        let page = try await PageCache.shared.get(url: urlOf(source), mobile: mobile(source))
+                        let parsed = try parse(source, page.html, today)
+                        return (source, page, .ok(parsed))
+                    } catch {
+                        return (source, nil, .failed(friendlyError(error)))
+                    }
+                }
+            }
+
+            var results: [WeatherSource: SourceResult<T>] = [:]
+            var pages: [PageCache.Page] = []
+            for await (source, page, result) in group {
+                results[source] = result
+                if let page { pages.append(page) }
+            }
+
+            let oldest = pages.map(\.fetchedAt).min() ?? Date()
+            let allCached = !pages.isEmpty && pages.allSatisfy(\.cached)
+            return WeatherBundle(results: results, fetchedAt: oldest, cached: allCached)
+        }
+    }
+
+    public static func friendlyError(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost:
+                return "ネットワークに接続できません"
+            case .timedOut:
+                return "タイムアウト"
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
+    }
+}

@@ -1,0 +1,185 @@
+{
+  "city": {
+    "id": "tokyo",
+    "name": "東京"
+  },
+  "fetchedAt": "2026-12-07T01:03:34.518Z",
+  "cached": false,
+  "sources": {
+    "weathernews": {
+      "key": "weathernews",
+      "name": "ウェザーニュース",
+      "color": "#00a0e9",
+      "url": "https://weathernews.jp/onebox/35.6895/139.6917/",
+      "ok": true,
+      "location": "東京都新宿区",
+      "current": {
+        "temp": 12.5,
+        "humidity": 96,
+        "pressure": 1015,
+        "wind": 1.4,
+        "weather": "くもり",
+        "observedAt": null
+      },
+      "days": [
+        {
+          "label": "今日",
+          "date": "12/7",
+          "weather": "くもり時々雨",
+          "high": 13,
+          "low": 12,
+          "precip": [
+            90,
+            80
+          ],
+          "precipLabels": [
+            "午前",
+            "午後"
+          ],
+          "emoji": "🌧️"
+        },
+        {
+          "label": "明日",
+          "date": "12/8",
+          "weather": "くもり時々雨",
+          "high": 19,
+          "low": 11,
+          "precip": [
+            90,
+            80
+          ],
+          "precipLabels": [
+            "午前",
+            "午後"
+          ],
+          "emoji": "🌧️"
+        }
+      ]
+    },
+    "yahoo": {
+      "key": "yahoo",
+      "name": "Yahoo!天気",
+      "color": "#ff0033",
+      "url": "https://weather.yahoo.co.jp/weather/jp/13/4410.html",
+      "ok": true,
+      "location": "東京（東京）",
+      "current": null,
+      "days": [
+        {
+          "label": "今日",
+          "date": "12/7",
+          "weather": "曇時々雨",
+          "high": 16,
+          "low": 13,
+          "precip": [
+            null,
+            50,
+            50,
+            70
+          ],
+          "precipLabels": [
+            "00-06",
+            "06-12",
+            "12-18",
+            "18-24"
+          ],
+          "emoji": "🌧️",
+          "wind": "北の風",
+          "wave": "0.5メートル"
+        },
+        {
+          "label": "明日",
+          "date": "12/8",
+          "weather": "雨のち曇",
+          "high": 22,
+          "low": 12,
+          "precip": [
+            80,
+            50,
+            0,
+            40
+          ],
+          "precipLabels": [
+            "00-06",
+            "06-12",
+            "12-18",
+            "18-24"
+          ],
+          "emoji": "🌧️",
+          "wind": "北の風",
+          "wave": "0.5メートル"
+        }
+      ]
+    },
+    "tenki": {
+      "key": "tenki",
+      "name": "tenki.jp",
+      "color": "#f39800",
+      "url": "https://tenki.jp/forecast/3/16/4410/13101/",
+      "ok": true,
+      "location": "千代田区",
+      "current": {
+        "temp": 12.6,
+        "humidity": 97,
+        "pressure": 1017.5,
+        "wind": 0.9,
+        "weather": "にわか雨",
+        "observedAt": null
+      },
+      "days": [
+        {
+          "label": "今日",
+          "date": "12/7",
+          "weather": "曇のち雨",
+          "high": 14,
+          "low": 12,
+          "precip": [
+            null,
+            80,
+            40,
+            70
+          ],
+          "precipLabels": [
+            "00-06",
+            "06-12",
+            "12-18",
+            "18-24"
+          ],
+          "emoji": "🌧️"
+        },
+        {
+          "label": "明日",
+          "date": "12/8",
+          "weather": "雨時々晴",
+          "high": 22,
+          "low": 11,
+          "precip": [
+            90,
+            80,
+            20,
+            70
+          ],
+          "precipLabels": [
+            "00-06",
+            "06-12",
+            "12-18",
+            "18-24"
+          ],
+          "emoji": "🌧️"
+        }
+      ]
+    }
+  },
+  "summary": {
+    "high": {
+      "min": 13,
+      "max": 16,
+      "spread": 3
+    },
+    "low": {
+      "min": 12,
+      "max": 13,
+      "spread": 1
+    }
+  }
+}
