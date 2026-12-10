@@ -26,7 +26,7 @@ actor DisasterCache {
     static let ttl: TimeInterval = 5 * 60
 
     private var cached: DisasterBundle? = nil
-    private var areaJSON: [String: Any]? = nil
+    private var areaData: Data? = nil
 
     func getValid() -> DisasterBundle? {
         guard let c = cached, Date().timeIntervalSince(c.fetchedAt) < Self.ttl else { return nil }
@@ -37,13 +37,12 @@ actor DisasterCache {
         cached = bundle
     }
 
-    func getAreaJSON() async -> [String: Any]? {
-        if let a = areaJSON { return a }
+    func getAreaData() async -> Data? {
+        if let d = areaData { return d }
         guard let url = URL(string: "https://www.jma.go.jp/bosai/common/const/area.json"),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        areaJSON = obj
-        return obj
+              let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        areaData = data
+        return data
     }
 }
 
@@ -105,7 +104,8 @@ public enum DisasterRepository {
     }
 
     private static func fetchWarnings() async -> [PrefWarning] {
-        guard let area = await DisasterCache.shared.getAreaJSON(),
+        guard let areaBytes = await DisasterCache.shared.getAreaData(),
+              let area = try? JSONSerialization.jsonObject(with: areaBytes) as? [String: Any],
               let url = URL(string: "https://www.jma.go.jp/bosai/warning/data/warning/map.json"),
               let (data, _) = try? await URLSession.shared.data(from: url),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
