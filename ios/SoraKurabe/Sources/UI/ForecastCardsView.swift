@@ -153,8 +153,12 @@ private struct HourlySegmentView: View {
     let state: FeedState<WeatherBundle<HourlyForecast>>
     let onRetry: () -> Void
 
-    private let colWidth: CGFloat = 54
-    private let headWidth: CGFloat = 56
+    private let colWidth: CGFloat = 48
+    private let headWidth: CGFloat = 58
+    private let srcHeaderH: CGFloat = 24
+    private let iconRowH: CGFloat = 34
+    private let valueRowH: CGFloat = 22
+    private let chartH: CGFloat = 92
 
     var body: some View {
         if let bundle = state.data {
@@ -164,8 +168,8 @@ private struct HourlySegmentView: View {
             let allTemps = times.flatMap { t in
                 WeatherSource.allCases.compactMap { bySource[$0]?[t]?.temp }
             }
-            let tMin = (allTemps.min() ?? 0) - 1.5
-            let tMax = (allTemps.max() ?? 30) + 1.5
+            let tMin = floor(allTemps.min() ?? 0) - 1
+            let tMax = ceil(allTemps.max() ?? 30) + 1
 
             if times.isEmpty {
                 VStack(spacing: 8) {
@@ -177,59 +181,162 @@ private struct HourlySegmentView: View {
                 .frame(maxWidth: .infinity, minHeight: 100)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 0) {
-                        // 左固定ラベル列
+                    HStack(alignment: .top, spacing: 0) {
+                        // 左固定ラベル列（Android版と完全統一：サイトごとに 天気・降水・気温・(確率・湿度・)風）
                         VStack(alignment: .leading, spacing: 0) {
-                            labelCell("時刻", height: 34)
+                            labelCell("日", height: 18)
+                            labelCell("時", height: 24)
+
                             ForEach(WeatherSource.allCases) { s in
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 7)
                                     Text(s.shortLabel)
                                         .font(.caption2.weight(.bold))
+                                        .lineLimit(1)
                                 }
-                                .frame(width: headWidth, height: 34, alignment: .leading)
+                                .frame(width: headWidth, height: srcHeaderH, alignment: .leading)
+
+                                labelCell("天気", height: iconRowH)
+                                labelCell("降水", height: valueRowH)
+                                labelCell("気温", height: valueRowH)
+                                if s != .weathernews {
+                                    labelCell("確率", height: valueRowH)
+                                    labelCell("湿度", height: valueRowH)
+                                }
+                                labelCell("風", height: valueRowH)
                             }
-                            labelCell("気温", height: 78)
-                            ForEach(WeatherSource.allCases) { s in
-                                labelCell("\(s.shortLabel)雨", height: 28)
+
+                            VStack(alignment: .leading) {
+                                Text("\(Int(tMax))°")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("気温")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(tMin))°")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
-                            ForEach(WeatherSource.allCases) { s in
-                                labelCell("\(s.shortLabel)風", height: 28)
-                            }
+                            .frame(width: headWidth, height: chartH, alignment: .leading)
+                            .padding(.top, 6)
                         }
 
-                        // 横スクロール列
+                        // 横スクロールする時間軸（3サイト共通）
                         ScrollView(.horizontal, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 0) {
-                                // 時刻行
+                                // 日行
                                 HStack(spacing: 0) {
-                                    ForEach(times, id: \.self) { t in
-                                        VStack(spacing: 1) {
-                                            if t.hour == 0 || t == times.first {
-                                                Text(t.date == JST.today() ? "今日" : "\(t.date.day)日")
-                                                    .font(.system(size: 9, weight: .semibold))
-                                                    .foregroundStyle(.secondary)
+                                    ForEach(Array(times.enumerated()), id: \.element) { idx, t in
+                                        Group {
+                                            if idx == 0 || t.hour == 0 {
+                                                Text("\(t.date.day)(\(t.date.dowKanji))")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .lineLimit(1)
+                                            } else {
+                                                Text("")
                                             }
-                                            Text("\(t.hour)時")
-                                                .font(.caption2.weight(.semibold).monospacedDigit())
                                         }
-                                        .frame(width: colWidth, height: 34)
+                                        .frame(width: colWidth, height: 18, alignment: .leading)
                                     }
                                 }
 
-                                // 3サイト天気アイコン行
+                                // 時行
+                                HStack(spacing: 0) {
+                                    ForEach(Array(times.enumerated()), id: \.element) { idx, t in
+                                        Text("\(t.hour)")
+                                            .font(.caption.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(idx == 0 ? Color.accentColor : .primary)
+                                            .frame(width: colWidth, height: 24)
+                                    }
+                                }
+
+                                // サイトごとのブロック（Android版と統一）
                                 ForEach(WeatherSource.allCases) { s in
+                                    let srcPts = bySource[s] ?? [:]
+
+                                    // サイト色の細線帯
+                                    Rectangle()
+                                        .fill(SoraColors.source(s, scheme: scheme).opacity(0.4))
+                                        .frame(width: colWidth * CGFloat(times.count), height: 1)
+                                        .frame(height: srcHeaderH, alignment: .center)
+
+                                    // 天気アイコン行
                                     HStack(spacing: 0) {
                                         ForEach(times, id: \.self) { t in
-                                            let pt = bySource[s]?[t]
                                             Group {
-                                                if let pt, !pt.weather.isEmpty {
-                                                    WeatherGlyphView(text: pt.weather, size: 22)
+                                                if let pt = srcPts[t], !pt.weather.isEmpty {
+                                                    WeatherGlyphView(text: pt.weather, size: 24)
                                                 } else {
                                                     Text("—").font(.caption2).foregroundStyle(.tertiary)
                                                 }
                                             }
-                                            .frame(width: colWidth, height: 34)
+                                            .frame(width: colWidth, height: iconRowH)
+                                        }
+                                    }
+
+                                    // 降水行
+                                    HStack(spacing: 0) {
+                                        ForEach(times, id: \.self) { t in
+                                            rainCell(srcPts[t])
+                                                .frame(width: colWidth, height: valueRowH)
+                                        }
+                                    }
+
+                                    // 気温行
+                                    HStack(spacing: 0) {
+                                        ForEach(times, id: \.self) { t in
+                                            Group {
+                                                if let temp = srcPts[t]?.temp {
+                                                    Text("\(Int(temp.rounded()))°")
+                                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                                } else {
+                                                    Text("")
+                                                }
+                                            }
+                                            .frame(width: colWidth, height: valueRowH)
+                                        }
+                                    }
+
+                                    // 確率・湿度行（Yahoo / tenki.jp）
+                                    if s != .weathernews {
+                                        HStack(spacing: 0) {
+                                            ForEach(times, id: \.self) { t in
+                                                Group {
+                                                    if let pt = srcPts[t] {
+                                                        let p = pt.pop
+                                                        Text(p.map { "\($0)%" } ?? "—")
+                                                            .font(.caption2.monospacedDigit())
+                                                            .foregroundStyle((p ?? 0) >= 50 ? SoraColors.rain(scheme: scheme) : .secondary)
+                                                    } else {
+                                                        Text("")
+                                                    }
+                                                }
+                                                .frame(width: colWidth, height: valueRowH)
+                                            }
+                                        }
+                                        HStack(spacing: 0) {
+                                            ForEach(times, id: \.self) { t in
+                                                Group {
+                                                    if let h = srcPts[t]?.humidity {
+                                                        Text("\(h)%")
+                                                            .font(.caption2.monospacedDigit())
+                                                            .foregroundStyle(.secondary)
+                                                    } else {
+                                                        Text("")
+                                                    }
+                                                }
+                                                .frame(width: colWidth, height: valueRowH)
+                                            }
+                                        }
+                                    }
+
+                                    // 風行
+                                    HStack(spacing: 0) {
+                                        ForEach(times, id: \.self) { t in
+                                            windCell(srcPts[t])
+                                                .frame(width: colWidth, height: valueRowH)
                                         }
                                     }
                                 }
@@ -243,27 +350,8 @@ private struct HourlySegmentView: View {
                                     colWidth: colWidth,
                                     scheme: scheme
                                 )
-                                .frame(width: colWidth * CGFloat(times.count), height: 78)
-
-                                // 3サイト降水行
-                                ForEach(WeatherSource.allCases) { s in
-                                    HStack(spacing: 0) {
-                                        ForEach(times, id: \.self) { t in
-                                            rainCell(bySource[s]?[t])
-                                                .frame(width: colWidth, height: 28)
-                                        }
-                                    }
-                                }
-
-                                // 3サイト風行
-                                ForEach(WeatherSource.allCases) { s in
-                                    HStack(spacing: 0) {
-                                        ForEach(times, id: \.self) { t in
-                                            windCell(bySource[s]?[t])
-                                                .frame(width: colWidth, height: 28)
-                                        }
-                                    }
-                                }
+                                .frame(width: colWidth * CGFloat(times.count), height: chartH)
+                                .padding(.top, 6)
                             }
                         }
                     }

@@ -302,16 +302,29 @@ private final class JMARadarTileOverlay: MKTileOverlay {
             return
         }
 
+        // 気象庁ナウキャストは偶数ズーム (z = 4, 6, 8, 10) のみ配信（z=5,7,9 や 11+ は 404 になる）
+        // そのため全てのズームを直近以下のネイティブ偶数ズームから切り出し拡大する
+        let nativeZ: Int
+        if z >= 10 {
+            nativeZ = 10
+        } else if z >= 8 {
+            nativeZ = 8
+        } else if z >= 6 {
+            nativeZ = 6
+        } else {
+            nativeZ = 4
+        }
+
         let urlString: String
         let cropInfo: (dz: Int, localX: Int, localY: Int)?
-        if z <= Self.nativeMaxZ {
+        if z == nativeZ {
             urlString = radarFrame.tileURL(z: z, x: x, y: y)
             cropInfo = nil
         } else {
-            let dz = z - Self.nativeMaxZ
+            let dz = z - nativeZ
             let parentX = x >> dz
             let parentY = y >> dz
-            urlString = radarFrame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
+            urlString = radarFrame.tileURL(z: nativeZ, x: parentX, y: parentY)
             cropInfo = (dz, x - (parentX << dz), y - (parentY << dz))
         }
         guard let targetURL = URL(string: urlString) else {

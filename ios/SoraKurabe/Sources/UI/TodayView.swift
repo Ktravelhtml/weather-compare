@@ -44,6 +44,9 @@ public struct TodayView: View {
                     PressureChartCardView(forecast: press)
                 }
 
+                // 詳細気象メトリクスグリッド（湿度・露点・風・気圧・UV・体感・日の出入）
+                WeatherMetricsGridView(vm: vm)
+
                 // 傘判定・洗濯指数カード
                 if let hourly = vm.hourly.data {
                     UmbrellaCard(results: hourly.results)
