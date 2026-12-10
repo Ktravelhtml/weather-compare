@@ -64,12 +64,17 @@ public final class RainAlertManager: @unchecked Sendable {
         CityPrefs.lastRainNotifiedAt = Date()
     }
 
+    private struct BGTaskBox: @unchecked Sendable {
+        let task: BGAppRefreshTask
+    }
+
     private func handleAppRefresh(task: BGAppRefreshTask) {
         updateSchedule()
+        let box = BGTaskBox(task: task)
         let work = Task {
             await checkAndNotifyIfNeeded()
             WidgetCenter.shared.reloadAllTimelines()
-            task.setTaskCompleted(success: true)
+            box.task.setTaskCompleted(success: true)
         }
         task.expirationHandler = {
             work.cancel()
