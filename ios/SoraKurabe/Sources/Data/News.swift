@@ -20,14 +20,16 @@ public struct NewsItem: Identifiable, Sendable, Hashable {
     public let url: String
     public let date: Date?
     public let category: String?
+    public let image: String?
 
-    public init(source: String, kind: NewsKind, title: String, url: String, date: Date?, category: String?) {
+    public init(source: String, kind: NewsKind, title: String, url: String, date: Date?, category: String?, image: String? = nil) {
         self.source = source
         self.kind = kind
         self.title = title
         self.url = url
         self.date = date
         self.category = category
+        self.image = image
     }
 }
 
@@ -86,6 +88,13 @@ public enum NewsParser {
             return href
         }
         return resolved.absoluteString
+    }
+
+    private static func extractImage(_ body: String, base: String) -> String? {
+        let raw = HTMLUtil.firstGroup("<img[^>]+(?:data-src|data-original|src)=\"([^\"]+)\"", in: body, dotMatchesAll: true)
+            ?? HTMLUtil.firstGroup("<img[^>]+src='([^']+)'", in: body, dotMatchesAll: true)
+        guard let raw, !raw.isEmpty, !raw.hasPrefix("data:") else { return nil }
+        return absoluteURL(raw, base: base)
     }
 
     public static func inferYear(month: Int, now: Date = Date()) -> Int {
@@ -148,7 +157,8 @@ public enum NewsParser {
                 title: title,
                 url: absoluteURL(href, base: "https://weathernews.jp"),
                 date: parseWnDate(dateRaw),
-                category: cat.isEmpty ? nil : cat
+                category: cat.isEmpty ? nil : cat,
+                image: extractImage(body, base: "https://weathernews.jp")
             ))
         }
         if items.isEmpty {
@@ -189,7 +199,8 @@ public enum NewsParser {
                 title: title,
                 url: absoluteURL(href, base: "https://tenki.jp"),
                 date: parseTenkiDate(dateRaw),
-                category: cat.isEmpty ? nil : cat
+                category: cat.isEmpty ? nil : cat,
+                image: extractImage(body, base: "https://tenki.jp")
             ))
         }
         if items.isEmpty {

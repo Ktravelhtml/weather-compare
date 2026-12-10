@@ -65,9 +65,6 @@ public struct TodayView: View {
                         OverviewTextCardView(text: text, office: ex.overviewOffice)
                     }
                 }
-
-                // 気象ニュース（ウェザーニュース / tenki.jp）
-                NewsCardView(vm: vm)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)

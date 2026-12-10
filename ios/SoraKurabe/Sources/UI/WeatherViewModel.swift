@@ -22,6 +22,7 @@ public enum Feed: CaseIterable, Hashable, Sendable {
 public enum AppTab: String, CaseIterable, Identifiable, Hashable {
     case today
     case radar
+    case news
 
     public var id: String { rawValue }
 
@@ -29,6 +30,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return "天気"
         case .radar: return "レーダー"
+        case .news: return "ニュース"
         }
     }
 
@@ -36,6 +38,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return "cloud.sun.fill"
         case .radar: return "dot.radiowaves.left.and.right"
+        case .news: return "newspaper.fill"
         }
     }
 
@@ -43,6 +46,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return [.overview, .hourly, .extras, .pressure]
         case .radar: return [.radar]
+        case .news: return []
         }
     }
 }
@@ -141,7 +145,8 @@ public final class WeatherViewModel {
     }
 
     public var anyLoading: Bool {
-        activeFeeds.contains { feed in
+        if tab == .news && news.loading { return true }
+        return activeFeeds.contains { feed in
             switch feed {
             case .overview: return overview.loading
             case .hourly: return hourly.loading
@@ -171,8 +176,9 @@ public final class WeatherViewModel {
         switch tab {
         case .today: fetchedAt = overview.data?.fetchedAt ?? hourly.data?.fetchedAt
         case .radar: fetchedAt = radar.data?.fetchedAt
+        case .news: fetchedAt = news.data?.fetchedAt
         }
-        guard let fetchedAt else { return "3サイト比較" }
+        guard let fetchedAt else { return tab == .news ? "気象ニュース" : "3サイト比較" }
         let t = SimpleDateTime(from: fetchedAt).hhmm
         return "\(t) 更新"
     }
@@ -311,7 +317,11 @@ public final class WeatherViewModel {
 
     public func selectTab(_ newTab: AppTab) {
         tab = newTab
-        loadActiveFeeds(force: false)
+        if newTab == .news {
+            loadNews(force: false)
+        } else {
+            loadActiveFeeds(force: false)
+        }
     }
 
     public func selectSeg(_ newSeg: ForecastSeg) {
@@ -416,16 +426,19 @@ public final class WeatherViewModel {
     }
 
     public func refresh() async {
+        if tab == .news {
+            loadNews(force: true)
+            await newsTask?.value
+            return
+        }
         if isHere && LocationService.shared.hasPermission {
             refreshLocation()
         }
         loadActiveFeeds(force: true)
-        loadNews(force: true)
         // 主要フィードの完了を待つ（Pull-to-refresh のインジケータ用）
         for feed in activeFeeds {
             await tasks[feed]?.value
         }
-        await newsTask?.value
     }
 
     public func refreshIfStale() {

@@ -68,6 +68,7 @@ enum class Feed(val staleMs: Long) {
 enum class Tab(val label: String, val feeds: List<Feed>) {
     TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE)),
     RADAR("レーダー", listOf(Feed.RADAR)),
+    NEWS("ニュース", emptyList()),
 }
 
 /** 天気画面のカード内の切り替え（ウェザーニュースのアプリと同じ並び） */
@@ -159,10 +160,10 @@ data class UiState(
         }
 
     /** 今のタブの主データ */
-    val primary: FeedState<*> get() = stateOf(tab.feeds.first())
+    val primary: FeedState<*>? get() = tab.feeds.firstOrNull()?.let { stateOf(it) }
     /** いま画面に出ているデータ */
     val activeFeeds: List<Feed> get() = if (tab == Tab.TODAY) (tab.feeds + seg.feed).distinct() else tab.feeds
-    val anyLoading: Boolean get() = activeFeeds.any { stateOf(it).loading }
+    val anyLoading: Boolean get() = activeFeeds.any { stateOf(it).loading } || (tab == Tab.NEWS && news.loading)
 }
 
 class WeatherViewModel(app: Application) : AndroidViewModel(app) {
@@ -244,7 +245,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     private fun locFail(msg: String) {
         _state.update { it.copy(locating = false, locError = msg) }
         // 現在地が一度も決まっていなければ、前の地域のまま読む
-        if (!_state.value.isHere && _state.value.primary.data == null) loadTab(force = true)
+        if (!_state.value.isHere && _state.value.primary?.data == null) loadTab(force = true)
     }
 
     /** 検索した市区町村を登録して表示する */
@@ -299,7 +300,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(tab: Tab) {
         _state.update { it.copy(tab = tab) }
-        loadTab(force = false)
+        if (tab == Tab.NEWS) loadNews(force = false) else loadTab(force = false)
     }
 
     fun selectSeg(seg: Seg) {
@@ -309,10 +310,13 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 手動更新。サイトへのアクセスは PageCache が5分に1回までに抑える */
     fun refresh() {
+        if (_state.value.tab == Tab.NEWS) {
+            loadNews(force = true)
+            return
+        }
         // 現在地のときは位置も取り直す（市区町村が変われば、その先で読み直す）
         if (_state.value.isHere && hasLocationPermission()) refreshLocation()
         loadTab(force = true)
-        loadNews(force = true)
     }
 
     /** 画面に戻ったとき・表示中の定期確認で、古くなっていれば更新 */

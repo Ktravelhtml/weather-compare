@@ -4,6 +4,11 @@
 
   const ORDER = ['weathernews', 'yahoo', 'tenki'];
   const NEWS_ORDER = ['weathernews', 'tenki'];
+  const NEWS_FILTERS = [
+    { key: 'all', label: 'すべて' },
+    { key: 'weathernews', label: 'ウェザーニュース' },
+    { key: 'tenki', label: 'tenki.jp' },
+  ];
   const NEWS_KIND_LABEL = { news: 'ニュース', forecaster: '解説', column: 'コラム' };
   const AUTO_REFRESH_MS = 10 * 60 * 1000;
   const NEWS_REFRESH_MS = 10 * 60 * 1000;
@@ -12,6 +17,7 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     city: $('city'),
+    cityLabel: document.querySelector('.city-label'),
     refresh: $('refresh'),
     loading: $('loading'),
     fetchedAt: $('fetched-at'),
@@ -21,17 +27,33 @@
     gError: $('global-error'),
     gErrorText: $('global-error-text'),
     gRetry: $('global-retry'),
-    news: $('news'),
-    newsGroups: $('news-groups'),
+    tabWeather: $('tab-weather'),
+    tabNews: $('tab-news'),
+    tabs: Array.from(document.querySelectorAll('.tab[data-tab]')),
+    newsFilters: $('news-filters'),
+    newsErrors: $('news-errors'),
+    newsList: $('news-list'),
     newsFetchedAt: $('news-fetched-at'),
+    articleModal: $('article-modal'),
+    articleSource: $('article-source'),
+    articleTitle: $('article-title'),
+    articleOriginal: $('article-original'),
+    articleClose: $('article-close'),
+    articleLoading: $('article-loading'),
+    articleError: $('article-error'),
+    articleFrame: $('article-frame'),
   };
 
+  let activeTab = 'weather';
+  let newsFilter = 'all';
+  let lastNewsData = null;
   let busy = false;
   let newsBusy = false;
   let lastData = null;
   let lastLoadAt = 0;
   let lastNewsLoadAt = 0;
   let reqSeq = 0;
+  let articleReqSeq = 0;
 
   /* ---------- DOM helper ---------- */
   function h(tag, props, ...children) {
@@ -73,60 +95,93 @@
     return item.kind === 'column' ? newsDateFmt.format(d) : newsDateTimeFmt.format(d);
   }
 
-  function renderNewsGroup(src, key) {
-    const label = (src && src.label) || (key === 'weathernews' ? 'ウェザーニュース' : 'tenki.jp');
-    const accent = key === 'weathernews' ? '#00a0e9' : '#f39800';
-    const box = h('section', { class: 'news-group', 'aria-label': label });
-    box.style.setProperty('--accent', accent);
-    box.append(h('h3', { class: 'news-group-title' },
-      h('span', { class: 'src-dot', 'aria-hidden': 'true' }), label));
+  function renderNewsFilters() {
+    els.newsFilters.replaceChildren(...NEWS_FILTERS.map((f) =>
+      h('button', {
+        type: 'button',
+        class: `filter-chip${newsFilter === f.key ? ' is-active' : ''}`,
+        text: f.label,
+        onclick: () => {
+          newsFilter = f.key;
+          renderNewsFilters();
+          if (lastNewsData) renderNews(lastNewsData);
+        },
+      })
+    ));
+  }
 
-    if (!src || !src.ok) {
-      box.append(h('div', { class: 'err', role: 'status' },
-        `取得できませんでした（${(src && src.error) || '不明なエラー'}）`,
-        h('button', { type: 'button', class: 'link-btn', text: '再試行', onclick: () => loadNews() }),
-      ));
-      return box;
-    }
+  function renderNewsRow(item) {
+    const kindKey = NEWS_KIND_LABEL[item.kind] ? item.kind : 'news';
+    const srcLabel = item.source === 'weathernews' ? 'ウェザーニュース' : 'tenki.jp';
+    const accent = item.source === 'weathernews' ? '#00a0e9' : '#f39800';
+    const row = h('article', {
+      class: 'news-card',
+      tabindex: '0',
+      role: 'button',
+      onclick: () => openArticle(item),
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openArticle(item); } },
+    });
+    row.style.setProperty('--accent', accent);
 
-    const items = Array.isArray(src.items) ? src.items.slice(0, 6) : [];
-    if (!items.length) {
-      box.append(h('div', { class: 'news-empty', text: '記事がありません' }));
-      return box;
+    const meta = h('div', { class: 'news-item-meta' },
+      h('span', { class: 'news-src-label' }, h('span', { class: 'src-dot', 'aria-hidden': 'true' }), srcLabel),
+      h('span', { class: `news-badge news-badge-${kindKey}`, text: NEWS_KIND_LABEL[kindKey] }),
+      h('span', { class: 'news-date', text: formatNewsDate(item) }),
+    );
+    const bodyCol = h('div', { class: 'news-card-body' },
+      meta,
+      h('h3', { class: 'news-card-title', text: item.title || '' }),
+      item.category ? h('div', { class: 'news-cat', text: item.category }) : null,
+    );
+    row.append(bodyCol);
+    if (item.image && /^https?:\/\//.test(item.image)) {
+      row.append(h('img', { class: 'news-thumb', src: item.image, alt: '', loading: 'lazy', decoding: 'async' }));
     }
-
-    const ul = h('ul', { class: 'news-list' });
-    for (const item of items) {
-      const kindKey = NEWS_KIND_LABEL[item.kind] ? item.kind : 'news';
-      const metaRow = h('div', { class: 'news-item-meta' },
-        h('span', { class: `news-badge news-badge-${kindKey}`, text: NEWS_KIND_LABEL[kindKey] }),
-        h('span', { class: 'news-date', text: formatNewsDate(item) }),
-        item.category ? h('span', { class: 'news-cat', text: item.category }) : null,
-      );
-      const titleNode = item.url && /^https?:\/\//.test(item.url)
-        ? h('a', { class: 'news-link', href: item.url, target: '_blank', rel: 'noopener noreferrer', text: item.title || '' })
-        : h('span', { class: 'news-link', text: item.title || '' });
-      ul.append(h('li', { class: 'news-item' }, metaRow, titleNode));
-    }
-    box.append(ul);
-    return box;
+    return row;
   }
 
   function renderNews(data) {
-    els.news.hidden = false;
+    lastNewsData = data;
     els.newsFetchedAt.textContent = data && data.fetchedAt
       ? `最終取得 ${timeFmt.format(new Date(data.fetchedAt))}` : '';
     const raw = (data && data.sources) || {};
     const byKey = Array.isArray(raw)
       ? Object.fromEntries(raw.map((s) => [s.key, s]))
       : raw;
-    els.newsGroups.replaceChildren(...NEWS_ORDER.map((k) => renderNewsGroup(byKey[k], k)));
+
+    // 失敗ソースのバナー
+    const failed = NEWS_ORDER.map((k) => byKey[k]).filter((s) => s && !s.ok);
+    els.newsErrors.replaceChildren(...failed.map((s) =>
+      h('div', { class: 'err', role: 'status' },
+        `${s.label || s.key}: 取得できませんでした（${s.error || '不明なエラー'}）`,
+        h('button', { type: 'button', class: 'link-btn', text: '再試行', onclick: () => loadNews() }),
+      )
+    ));
+
+    // 全ソースを混ぜて日付降順に並べる
+    const merged = [];
+    for (const k of NEWS_ORDER) {
+      const s = byKey[k];
+      if (!s || !s.ok || !Array.isArray(s.items)) continue;
+      if (newsFilter !== 'all' && k !== newsFilter) continue;
+      for (const it of s.items) merged.push(it);
+    }
+    merged.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+    if (!merged.length) {
+      els.newsList.replaceChildren(h('div', { class: 'news-empty', text: '表示できる記事がありません' }));
+      return;
+    }
+    els.newsList.replaceChildren(...merged.map(renderNewsRow));
   }
 
   async function loadNews() {
     if (newsBusy) return;
     newsBusy = true;
     lastNewsLoadAt = Date.now();
+    if (!lastNewsData) {
+      els.newsList.replaceChildren(h('div', { class: 'news-empty', text: '読み込み中…' }));
+    }
     try {
       const res = await fetch('/api/news', { cache: 'no-store' });
       let body = null;
@@ -134,16 +189,79 @@
       if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
       renderNews(body);
     } catch (e) {
-      els.news.hidden = false;
-      els.newsFetchedAt.textContent = '';
-      els.newsGroups.replaceChildren(
-        h('div', { class: 'err news-err-full', role: 'status' },
+      els.newsErrors.replaceChildren(
+        h('div', { class: 'err', role: 'status' },
           `気象ニュースを取得できませんでした（${e.message || e}）`,
           h('button', { type: 'button', class: 'link-btn', text: '再試行', onclick: () => loadNews() }),
         )
       );
+      if (!lastNewsData) els.newsList.replaceChildren();
     } finally {
       newsBusy = false;
+    }
+  }
+
+  /* ---------- 記事リーダーモーダル ---------- */
+  function closeArticle() {
+    els.articleModal.hidden = true;
+    els.articleFrame.srcdoc = '';
+    els.articleError.hidden = true;
+    document.body.style.overflow = '';
+  }
+
+  async function openArticle(item) {
+    const seq = ++articleReqSeq;
+    const srcLabel = item.source === 'weathernews' ? 'ウェザーニュース' : 'tenki.jp';
+    els.articleSource.textContent = srcLabel;
+    els.articleTitle.textContent = item.title || '';
+    els.articleOriginal.href = item.url || '#';
+    els.articleError.hidden = true;
+    els.articleLoading.hidden = false;
+    els.articleFrame.hidden = true;
+    els.articleFrame.srcdoc = '';
+    els.articleModal.hidden = false;
+    document.body.style.overflow = 'hidden';
+
+    try {
+      const res = await fetch(`/api/article?url=${encodeURIComponent(item.url)}`, { cache: 'no-store' });
+      let body = null;
+      try { body = await res.json(); } catch { /* noop */ }
+      if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
+      if (seq !== articleReqSeq) return;
+      if (body.title) els.articleTitle.textContent = body.title;
+      els.articleFrame.hidden = false;
+      els.articleFrame.srcdoc = body.html || '';
+      els.articleLoading.hidden = true;
+    } catch (e) {
+      if (seq !== articleReqSeq) return;
+      els.articleLoading.hidden = true;
+      els.articleFrame.hidden = true;
+      els.articleError.hidden = false;
+      els.articleError.replaceChildren(
+        h('div', { class: 'err', role: 'status' },
+          `記事を読み込めませんでした（${e.message || e}）`,
+          h('button', { type: 'button', class: 'link-btn', text: '再試行', onclick: () => openArticle(item) }),
+          ' ',
+          h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', text: '元記事を開く ↗' }),
+        )
+      );
+    }
+  }
+
+  function selectTab(next) {
+    activeTab = next;
+    els.tabs.forEach((btn) => {
+      const on = btn.dataset.tab === next;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const isNews = next === 'news';
+    els.tabWeather.hidden = isNews;
+    els.tabNews.hidden = !isNews;
+    if (els.cityLabel) els.cityLabel.hidden = isNews;
+    els.summary.hidden = isNews || !els.summary.childNodes.length;
+    if (isNews && (!lastNewsData || Date.now() - lastNewsLoadAt >= NEWS_REFRESH_MS)) {
+      loadNews();
     }
   }
 
@@ -327,25 +445,37 @@
   }
 
   /* ---------- イベント ---------- */
-  els.refresh.addEventListener('click', () => { load(); loadNews(); });
+  els.tabs.forEach((btn) => btn.addEventListener('click', () => selectTab(btn.dataset.tab)));
+  els.refresh.addEventListener('click', () => {
+    if (activeTab === 'news') loadNews();
+    else load();
+  });
   els.gRetry.addEventListener('click', () => load());
   els.city.addEventListener('change', () => {
     try { localStorage.setItem(STORAGE_KEY, els.city.value); } catch { /* noop */ }
-    busy = false; // 都市切替は実行中でも新しいリクエストを優先
+    busy = false; // 都市切替は実行中でも新しいリクエストを優先（ニュースは触らない）
     load();
   });
+  els.articleClose.addEventListener('click', closeArticle);
+  els.articleModal.addEventListener('click', (e) => {
+    if (e.target === els.articleModal) closeArticle();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !els.articleModal.hidden) closeArticle();
+  });
 
-  // 10分ごとに自動更新（表示中のみ）。非表示中に期限を過ぎたら、復帰時に1回更新。
+  // 10分ごとに自動更新（表示中タブのみ）
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
-    if (lastLoadAt && Date.now() - lastLoadAt >= AUTO_REFRESH_MS - 1000) load();
-    if (lastNewsLoadAt && Date.now() - lastNewsLoadAt >= NEWS_REFRESH_MS - 1000) loadNews();
+    if (activeTab === 'weather' && lastLoadAt && Date.now() - lastLoadAt >= AUTO_REFRESH_MS - 1000) load();
+    if (activeTab === 'news' && lastNewsLoadAt && Date.now() - lastNewsLoadAt >= NEWS_REFRESH_MS - 1000) loadNews();
   }, 30 * 1000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
-    if (lastLoadAt && Date.now() - lastLoadAt >= AUTO_REFRESH_MS) load();
-    if (lastNewsLoadAt && Date.now() - lastNewsLoadAt >= NEWS_REFRESH_MS) loadNews();
+    if (activeTab === 'weather' && lastLoadAt && Date.now() - lastLoadAt >= AUTO_REFRESH_MS) load();
+    if (activeTab === 'news' && lastNewsLoadAt && Date.now() - lastNewsLoadAt >= NEWS_REFRESH_MS) loadNews();
   });
 
-  loadCities().then(() => Promise.all([load(), loadNews()]));
+  renderNewsFilters();
+  loadCities().then(load);
 })();

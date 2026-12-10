@@ -26,25 +26,52 @@
     <p id="summary" class="summary" hidden></p>
   </header>
 
-  <div id="global-error" class="global-error" role="alert" hidden>
-    <span id="global-error-text"></span>
-    <button type="button" id="global-retry" class="btn">再試行</button>
+  <nav class="tabs" role="tablist" aria-label="表示切替">
+    <button type="button" class="tab is-active" data-tab="weather" role="tab" aria-selected="true">天気</button>
+    <button type="button" class="tab" data-tab="news" role="tab" aria-selected="false">ニュース</button>
+  </nav>
+
+  <div id="tab-weather">
+    <div id="global-error" class="global-error" role="alert" hidden>
+      <span id="global-error-text"></span>
+      <button type="button" id="global-retry" class="btn">再試行</button>
+    </div>
+
+    <main id="columns" class="columns" aria-busy="true">
+      <!-- 初回はスケルトン -->
+      <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+      <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+      <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
+    </main>
   </div>
 
-  <main id="columns" class="columns" aria-busy="true">
-    <!-- 初回はスケルトン -->
-    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
-    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
-    <section class="col skeleton"><div class="sk sk-title"></div><div class="sk sk-line"></div><div class="sk sk-big"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></section>
-  </main>
-
-  <section id="news" class="news" aria-labelledby="news-title" hidden>
-    <div class="news-head">
-      <h2 id="news-title" class="news-title">気象ニュース</h2>
+  <div id="tab-news" class="news-tab" hidden>
+    <div class="news-toolbar">
+      <div id="news-filters" class="news-filters"></div>
       <span id="news-fetched-at" class="news-meta"></span>
     </div>
-    <div id="news-groups" class="news-groups"></div>
-  </section>
+    <div id="news-errors" class="news-errors"></div>
+    <div id="news-list" class="news-list"></div>
+  </div>
+
+  <div id="article-modal" class="article-modal" hidden>
+    <div class="article-sheet" role="dialog" aria-modal="true" aria-labelledby="article-title">
+      <header class="article-head">
+        <div class="article-heading">
+          <span id="article-source" class="article-source"></span>
+          <h2 id="article-title" class="article-title"></h2>
+        </div>
+        <div class="article-actions">
+          <a id="article-original" class="article-original" target="_blank" rel="noopener noreferrer">元記事</a>
+          <button type="button" id="article-close" class="article-close" aria-label="閉じる">×</button>
+        </div>
+      </header>
+      <div id="article-loading" class="article-loading">読み込み中…</div>
+      <div id="article-error" class="article-error" hidden></div>
+      <iframe id="article-frame" class="article-frame"
+        sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"></iframe>
+    </div>
+  </div>
 
   <footer class="app-footer">
     データ出典: ウェザーニュース / Yahoo!天気 / tenki.jp（各カラムのリンク先）。個人利用。

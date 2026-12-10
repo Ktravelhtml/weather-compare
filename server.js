@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { fetchAll } = require('./lib/scrapers');
 const { fetchNews } = require('./lib/news');
+const { fetchArticle } = require('./lib/article');
 const { CITIES, getCity } = require('./lib/cities');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -124,6 +125,15 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       console.error('[api/news]', e);
       return sendJson(res, 500, { error: e?.message || String(e) });
+    }
+  }
+
+  if (pathname === '/api/article') {
+    const target = url.searchParams.get('url');
+    try {
+      return sendJson(res, 200, await fetchArticle(target));
+    } catch (e) {
+      return sendJson(res, 400, { error: e?.message || String(e) });
     }
   }
 

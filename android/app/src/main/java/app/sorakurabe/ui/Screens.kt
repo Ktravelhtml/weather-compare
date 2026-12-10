@@ -28,9 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LocationOn
@@ -123,6 +125,7 @@ import app.sorakurabe.data.DayForecast
 import app.sorakurabe.data.HourPoint
 import app.sorakurabe.data.Hourly
 import app.sorakurabe.data.JST
+import app.sorakurabe.data.NewsItem
 import app.sorakurabe.data.NewsKind
 import app.sorakurabe.data.NewsSource
 import app.sorakurabe.data.dateText
@@ -150,6 +153,7 @@ internal fun fmt1(v: Double) = if (v == v.roundToInt().toDouble()) v.roundToInt(
 fun App(vm: WeatherViewModel) {
     val st by vm.state.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
+    var article by remember { mutableStateOf<NewsItem?>(null) }
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val snackbar = remember { SnackbarHostState() }
     val ctx = LocalContext.current
@@ -265,31 +269,43 @@ fun App(vm: WeatherViewModel) {
         Column(Modifier.padding(pad).fillMaxSize()) {
         UpdateBanner(update)
         PullToRefreshBox(
-            isRefreshing = st.anyLoading && st.primary.data != null,
+            isRefreshing = st.anyLoading && (if (st.tab == Tab.NEWS) st.news.data != null else st.primary?.data != null),
             onRefresh = vm::refresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            val cur = st.primary
-            when {
-                cur.data == null && cur.error != null -> CenterMessage(
-                    if (st.tab == Tab.RADAR) "雨雲レーダーを取得できませんでした" else "天気データを取得できませんでした", cur.error, vm::refresh,
+            when (st.tab) {
+                Tab.NEWS -> NewsTab(
+                    st = st,
+                    onOpenArticle = { article = it },
+                    onRetry = { vm.loadNews(force = true) },
                 )
-                cur.data == null -> Loading()
-                else -> when (st.tab) {
-                    Tab.TODAY -> TodayTab(
-                        st = st,
-                        onRetry = vm::refresh,
-                        onSeg = vm::selectSeg,
-                        onOpenRadar = { vm.selectTab(Tab.RADAR) },
-                        onRefreshAI = { vm.loadAIBriefing(force = true) },
-                        onAskAI = vm::askSoraAI,
-                        onRetryNews = { vm.loadNews(force = true) },
-                    )
-                    Tab.RADAR -> RadarTab(st.radar.data!!, st.city)
+                else -> {
+                    val cur = st.primary
+                    when {
+                        cur == null -> Loading()
+                        cur.data == null && cur.error != null -> CenterMessage(
+                            if (st.tab == Tab.RADAR) "雨雲レーダーを取得できませんでした" else "天気データを取得できませんでした",
+                            cur.error, vm::refresh,
+                        )
+                        cur.data == null -> Loading()
+                        st.tab == Tab.TODAY -> TodayTab(
+                            st = st,
+                            onRetry = vm::refresh,
+                            onSeg = vm::selectSeg,
+                            onOpenRadar = { vm.selectTab(Tab.RADAR) },
+                            onRefreshAI = { vm.loadAIBriefing(force = true) },
+                            onAskAI = vm::askSoraAI,
+                        )
+                        else -> RadarTab(st.radar.data!!, st.city)
+                    }
                 }
             }
         }
         }
+    }
+
+    article?.let { item ->
+        NewsArticleDialog(item = item, onClose = { article = null })
     }
 
     if (picking) CitySheet(
@@ -327,14 +343,20 @@ private fun shareWeather(ctx: android.content.Context, st: UiState) {
 private fun Tab.icon(selected: Boolean) = when (this) {
     Tab.TODAY -> if (selected) Icons.Filled.WbSunny else Icons.Outlined.WbSunny
     Tab.RADAR -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
+    Tab.NEWS -> if (selected) Icons.Filled.Newspaper else Icons.Outlined.Newspaper
 }
 
 private fun subtitle(st: UiState): String {
+    if (st.tab == Tab.NEWS) {
+        val fetched = st.news.data?.fetchedAt ?: return if (st.news.loading) "読み込み中…" else "気象ニュース"
+        return "${Instant.ofEpochMilli(fetched).atZone(JST).format(HHMM)} 更新"
+    }
     if (st.tab == Tab.RADAR) {
         val n = st.radar.data ?: return if (st.radar.loading) "読み込み中…" else "ソラクラベ"
         return "気象庁 ナウキャスト · ${n.frames[n.nowIndex].time.format(HHMM)} 観測"
     }
-    val data = (st.primary.data as? Bundle<*>) ?: return if (st.primary.loading) "読み込み中…" else "ソラクラベ"
+    val cur = st.primary ?: return "ソラクラベ"
+    val data = (cur.data as? Bundle<*>) ?: return if (cur.loading) "読み込み中…" else "ソラクラベ"
     val t = Instant.ofEpochMilli(data.fetchedAt).atZone(JST).format(HHMM)
     return "ソラクラベ · ${t} 取得" + if (data.cached) "（キャッシュ）" else ""
 }
@@ -480,7 +502,6 @@ private fun TodayTab(
     onOpenRadar: () -> Unit,
     onRefreshAI: () -> Unit,
     onAskAI: (String) -> Unit,
-    onRetryNews: () -> Unit,
 ) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
@@ -568,7 +589,6 @@ private fun TodayTab(
                 }
             }
         }
-        item { NewsCard(st.news, onRetry = onRetryNews) }
         item { SectionTitle("出典") }
         item {
             val urlOf: (Source) -> String = when (st.seg) {

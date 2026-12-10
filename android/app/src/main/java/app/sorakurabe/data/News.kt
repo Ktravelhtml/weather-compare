@@ -21,6 +21,7 @@ data class NewsItem(
     val url: String,
     val date: String?,         // +09:00 付き ISO。不明なら null
     val category: String?,
+    val image: String? = null,
 )
 
 data class NewsSource(
@@ -57,7 +58,17 @@ object NewsParser {
     private val tenkiType = Regex("""<span class="type">(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
 
     private val newSuffix = Regex("""\s*NEW!?\s*$""", RegexOption.IGNORE_CASE)
+    private val imgSrcRx = Regex("""<img[^>]+(?:data-src|data-original|src)="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val imgSrcSingleRx = Regex("""<img[^>]+src='([^']+)'""", RegexOption.IGNORE_CASE)
     private val wnDateRx = Regex("""(\d{4})\.(\d{1,2})\.(\d{1,2})\s+(\d{1,2}):(\d{2})""")
+
+    private fun extractImage(body: String, base: String): String? {
+        val raw = imgSrcRx.find(body)?.groupValues?.get(1)
+            ?: imgSrcSingleRx.find(body)?.groupValues?.get(1)
+            ?: return null
+        if (raw.isBlank() || raw.startsWith("data:")) return null
+        return absolute(raw, base)
+    }
     private val tenkiFullDateRx = Regex("""(\d{4})/(\d{1,2})/(\d{1,2})""")
     private val tenkiShortDateRx = Regex("""(\d{1,2})/(\d{1,2})(?:\([^)]*\))?\s*(\d{1,2}):(\d{2})""")
 
@@ -125,6 +136,7 @@ object NewsParser {
                 url = absolute(href, "https://weathernews.jp"),
                 date = parseWnDate(dateRaw),
                 category = cat,
+                image = extractImage(body, "https://weathernews.jp"),
             )
         }
         if (items.isEmpty()) error("ニュースを抽出できませんでした")
@@ -155,6 +167,7 @@ object NewsParser {
                 url = absolute(href, "https://tenki.jp"),
                 date = parseTenkiDate(dateRaw),
                 category = cat,
+                image = extractImage(body, "https://tenki.jp"),
             )
         }
         if (items.isEmpty()) error("記事を抽出できませんでした")

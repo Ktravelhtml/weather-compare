@@ -39,6 +39,13 @@ struct SoraKurabeApp: App {
                             )
                         }
                     }
+
+                    Tab(AppTab.news.label, systemImage: AppTab.news.systemImage, value: AppTab.news) {
+                        NavigationStack {
+                            NewsTabView(vm: vm)
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
                 }
                 .liquidTabBarMinimizeOnScroll()
             }
