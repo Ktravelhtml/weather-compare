@@ -7,8 +7,11 @@ public struct TodayView: View {
     let onOpenRadar: () -> Void
 
     public var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
+        ZStack {
+            WeatherSkyBackground(weatherText: vm.primaryWeatherText)
+
+            ScrollView {
+                VStack(spacing: 14) {
                 // 現在の天気ヒーローカード
                 NowHeroCard(vm: vm)
 
@@ -42,9 +45,10 @@ public struct TodayView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
-        }
-        .refreshable {
-            await vm.refresh()
+            }
+            .refreshable {
+                await vm.refresh()
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

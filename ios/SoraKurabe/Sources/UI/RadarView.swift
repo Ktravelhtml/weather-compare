@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import UIKit
 
 public enum NowcastSummaryLogic {
     public static func headline(_ n: Nowcast) -> (title: String, subtitle: String, isWet: Bool) {
@@ -242,11 +243,7 @@ private struct JMARadarMapView: UIViewRepresentable {
 
     private func updateOverlay(_ map: MKMapView, frame: RadarFrame, coordinator: Coordinator) {
         coordinator.lastFrameID = frame.id
-        let template = "https://www.jma.go.jp/bosai/jmatile/data/nowc/\(frame.basetime)/none/\(frame.validtime)/surf/hrpns/{z}/{x}/{y}.png"
-        let overlay = MKTileOverlay(urlTemplate: template)
-        overlay.canReplaceMapContent = false
-        overlay.maximumZ = 10
-        overlay.minimumZ = 4
+        let overlay = JMARadarTileOverlay(frame: frame)
         let oldOverlays = map.overlays
         map.addOverlay(overlay, level: .aboveRoads)
         if !oldOverlays.isEmpty {
@@ -266,5 +263,86 @@ private struct JMARadarMapView: UIViewRepresentable {
             }
             return MKOverlayRenderer(overlay: overlay)
         }
+    }
+}
+
+// MARK: - Custom Tile Overlay (Overscales z=10 tiles when zoomed in past z=10)
+
+private struct TileResultBox: @unchecked Sendable {
+    let complete: (Data?, Error?) -> Void
+}
+
+private final class JMARadarTileOverlay: MKTileOverlay {
+    private static let nativeMaxZ = 10
+    private static let nativeMinZ = 4
+    private let radarFrame: RadarFrame
+
+    init(frame: RadarFrame) {
+        self.radarFrame = frame
+        super.init(urlTemplate: nil)
+        self.canReplaceMapContent = false
+        self.minimumZ = Self.nativeMinZ
+        self.maximumZ = 18
+        self.tileSize = CGSize(width: 256, height: 256)
+    }
+
+    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        let box = TileResultBox(complete: result)
+        let frame = self.radarFrame
+        let z = path.z
+        let x = path.x
+        let y = path.y
+
+        if z < Self.nativeMinZ {
+            box.complete(nil, nil)
+            return
+        }
+
+        Task {
+            if z <= Self.nativeMaxZ {
+                let url = frame.tileURL(z: z, x: x, y: y)
+                let data = try? await TileCache.shared.get(url)
+                box.complete(data, nil)
+            } else {
+                let dz = z - Self.nativeMaxZ
+                let parentX = x >> dz
+                let parentY = y >> dz
+                let url = frame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
+                guard let parentData = try? await TileCache.shared.get(url),
+                      let upscaled = Self.cropAndScale(
+                        pngData: parentData,
+                        dz: dz,
+                        localX: x - (parentX << dz),
+                        localY: y - (parentY << dz)
+                      ) else {
+                    box.complete(nil, nil)
+                    return
+                }
+                box.complete(upscaled, nil)
+            }
+        }
+    }
+
+    /// 256×256 の親タイル (z=10) から高ズームの該当領域を切り出して 256×256 PNG に拡大する
+    private static func cropAndScale(pngData: Data, dz: Int, localX: Int, localY: Int) -> Data? {
+        guard let uiImage = UIImage(data: pngData), let cg = uiImage.cgImage else { return nil }
+        let scaleDiv = CGFloat(1 << dz)
+        let srcW = CGFloat(cg.width) / scaleDiv
+        let srcH = CGFloat(cg.height) / scaleDiv
+        let cropRect = CGRect(
+            x: CGFloat(localX) * srcW,
+            y: CGFloat(localY) * srcH,
+            width: max(1, srcW),
+            height: max(1, srcH)
+        )
+        guard let cropped = cg.cropping(to: cropRect) else { return nil }
+
+        let outSize = CGSize(width: 256, height: 256)
+        let renderer = UIGraphicsImageRenderer(size: outSize)
+        let scaled = renderer.image { ctx in
+            ctx.cgContext.interpolationQuality = .none
+            UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: outSize))
+        }
+        return scaled.pngData()
     }
 }

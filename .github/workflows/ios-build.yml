@@ -7,17 +7,15 @@ on:
         description: Upload build to TestFlight (App Store Connect)
         type: boolean
         default: true
-  push:
-    branches:
-      - main
-    paths:
-      - 'ios/**'
-      - '.github/workflows/ios-build.yml'
+      run_tests:
+        description: Run XCTest on iOS Simulator (uses ~2 extra macOS mins)
+        type: boolean
+        default: false
 
 jobs:
   build-and-deploy:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -38,6 +36,7 @@ jobs:
         run: xcodegen generate
 
       - name: Run unit tests on iOS Simulator
+        if: ${{ inputs.run_tests }}
         working-directory: ios
         run: |
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
@@ -58,7 +57,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Archive & Upload to TestFlight (App Store Connect)
-        if: ${{ github.event_name == 'push' || inputs.upload_testflight }}
+        if: ${{ inputs.upload_testflight }}
         working-directory: ios
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

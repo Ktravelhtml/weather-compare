@@ -27,13 +27,14 @@ public struct ForecastComparisonCard: View {
                                 .background {
                                     if selected {
                                         Capsule()
-                                            .fill(Color.primary.opacity(0.10))
+                                            .fill(Color.primary.opacity(0.08))
+                                            .liquidGlassCapsule(interactive: true)
                                             .matchedGeometryEffect(id: "activeSeg", in: segNamespace)
+                                            .liquidGlassMorph(id: "activeSeg", in: segNamespace)
                                     }
                                 }
                         }
                         .buttonStyle(.plain)
-                        .liquidGlassMorph(id: seg.rawValue, in: segNamespace)
                     }
                 }
                 .padding(4)
