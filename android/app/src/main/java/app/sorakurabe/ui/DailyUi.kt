@@ -161,13 +161,12 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
         value = runCatching { WashRepository.load(city.lat, city.lon, kind) }.getOrNull()
     }
 
-    // 干し始めの候補：「今」を必ず先頭に含め、今日・明日の 5〜16時を並べる
+    // 干し始めの候補：「今」から24時間先まで1時間刻みで連続表示（夜間に今→朝へ飛ばない）
     val last = bySource.values.mapNotNull { pts -> pts.maxOfOrNull { it.time } }.maxOrNull() ?: return
     val starts = generateSequence(now) { it.plusHours(1) }
-        .takeWhile { !it.isAfter(last.minusHours(3)) && it.isBefore(now.plusHours(36)) }
-        .filter { (it == now || it.hour in 5..16) && !it.toLocalDate().isAfter(now.toLocalDate().plusDays(1)) }.toList()
+        .takeWhile { !it.isAfter(last.minusHours(3)) && it.isBefore(now.plusHours(25)) }
+        .toList()
     if (starts.isEmpty()) return
-    // 常に「今」を初期表示にする（夕方以降も今干した場合の予測をすぐ確認でき、右に動かせば明日朝も確認可能）
     val defaultIdx = 0
     var pos by rememberSaveable(city.id, now) { mutableFloatStateOf(defaultIdx.toFloat()) }
     val idx = pos.roundToInt().coerceIn(0, starts.lastIndex)

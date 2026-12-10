@@ -6,6 +6,9 @@ public struct QuakeItem: Identifiable, Sendable, Hashable {
     public let epicenter: String
     public let maxIntensity: String
     public let magnitude: String
+    public let lat: Double?
+    public let lon: Double?
+    public let depthKm: Int?
 }
 
 public struct PrefWarning: Identifiable, Sendable, Hashable {
@@ -13,6 +16,8 @@ public struct PrefWarning: Identifiable, Sendable, Hashable {
     public let areaName: String
     public let alerts: [WeatherAlert]
     public let maxLevel: Int
+    public let lat: Double?
+    public let lon: Double?
 }
 
 public struct DisasterBundle: Sendable, Hashable {
@@ -91,16 +96,40 @@ public enum DisasterRepository {
             } else {
                 timeText = String(atRaw.prefix(16))
             }
+            let cod = (o["cod"] as? String) ?? ""
+            let parsedCod = parseIso6709(cod)
             out.append(QuakeItem(
                 id: key.isEmpty ? "\(idx)" : key,
                 timeText: timeText,
                 epicenter: epi.isEmpty ? "震源調査中" : epi,
                 maxIntensity: maxi.isEmpty ? "—" : maxi,
-                magnitude: mag.isEmpty ? "—" : mag
+                magnitude: mag.isEmpty ? "—" : mag,
+                lat: parsedCod.lat,
+                lon: parsedCod.lon,
+                depthKm: parsedCod.depthKm
             ))
             if out.count >= 12 { break }
         }
         return out
+    }
+
+    private static func parseIso6709(_ cod: String) -> (lat: Double?, lon: Double?, depthKm: Int?) {
+        // e.g. "+32.1+130.4-10000/"
+        let pattern = #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:([+-]\d+))?"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: cod, range: NSRange(cod.startIndex..., in: cod)) else {
+            return (nil, nil, nil)
+        }
+        func group(_ i: Int) -> String? {
+            let r = m.range(at: i)
+            guard r.location != NSNotFound, let sr = Range(r, in: cod) else { return nil }
+            return String(cod[sr])
+        }
+        let lat = group(1).flatMap(Double.init)
+        let lon = group(2).flatMap(Double.init)
+        let depthM = group(3).flatMap(Int.init)
+        let depthKm = depthM.map { abs($0) / 1000 }
+        return (lat, lon, depthKm)
     }
 
     private static func fetchWarnings() async -> [PrefWarning] {
@@ -137,10 +166,49 @@ public enum DisasterRepository {
 
         return byArea.map { (name, set) in
             let sorted = set.sorted { $0.level > $1.level }
-            return PrefWarning(areaName: name, alerts: sorted, maxLevel: sorted.first?.level ?? 2)
+            let coord = regionCoord(for: name)
+            return PrefWarning(
+                areaName: name,
+                alerts: sorted,
+                maxLevel: sorted.first?.level ?? 2,
+                lat: coord?.0,
+                lon: coord?.1
+            )
         }.sorted {
             if $0.maxLevel != $1.maxLevel { return $0.maxLevel > $1.maxLevel }
             return $0.alerts.count > $1.alerts.count
         }
+    }
+
+    private static func regionCoord(for name: String) -> (Double, Double)? {
+        let table: [(String, Double, Double)] = [
+            ("宗谷", 45.41, 141.67), ("上川", 43.77, 142.36), ("留萌", 43.94, 141.64),
+            ("石狩", 43.06, 141.35), ("空知", 43.20, 141.77), ("後志", 42.90, 140.75),
+            ("網走", 44.02, 144.27), ("北見", 43.80, 143.89), ("紋別", 44.35, 143.35),
+            ("根室", 43.33, 145.58), ("釧路", 42.98, 144.38), ("十勝", 42.92, 143.20),
+            ("胆振", 42.32, 140.97), ("日高", 42.17, 142.77), ("渡島", 41.77, 140.73),
+            ("檜山", 41.87, 140.13), ("北海道", 43.06, 141.35),
+            ("青森", 40.82, 140.74), ("岩手", 39.70, 141.15), ("宮城", 38.27, 140.87),
+            ("秋田", 39.72, 140.10), ("山形", 38.24, 140.36), ("福島", 37.75, 140.47),
+            ("茨城", 36.34, 140.45), ("栃木", 36.57, 139.88), ("群馬", 36.39, 139.06),
+            ("埼玉", 35.86, 139.65), ("千葉", 35.61, 140.12), ("東京", 35.69, 139.69),
+            ("神奈川", 35.45, 139.64), ("新潟", 37.90, 139.02), ("富山", 36.70, 137.21),
+            ("石川", 36.59, 136.63), ("福井", 36.07, 136.22), ("山梨", 35.66, 138.57),
+            ("長野", 36.65, 138.18), ("岐阜", 35.39, 136.72), ("静岡", 34.98, 138.38),
+            ("愛知", 35.18, 136.91), ("三重", 34.73, 136.51), ("滋賀", 35.00, 135.87),
+            ("京都", 35.02, 135.76), ("大阪", 34.69, 135.50), ("兵庫", 34.69, 135.18),
+            ("奈良", 34.69, 135.83), ("和歌山", 34.23, 135.17), ("鳥取", 35.50, 134.24),
+            ("島根", 35.47, 133.05), ("岡山", 34.66, 133.93), ("広島", 34.40, 132.46),
+            ("山口", 34.19, 131.47), ("徳島", 34.07, 134.56), ("香川", 34.34, 134.04),
+            ("愛媛", 33.84, 132.77), ("高知", 33.56, 133.53), ("福岡", 33.61, 130.42),
+            ("佐賀", 33.25, 130.30), ("長崎", 32.74, 129.87), ("熊本", 32.79, 130.74),
+            ("大分", 33.24, 131.61), ("宮崎", 31.91, 131.42), ("鹿児島", 31.56, 130.56),
+            ("奄美", 28.38, 129.49), ("沖縄本島", 26.21, 127.68), ("大東島", 25.83, 131.23),
+            ("宮古島", 24.81, 125.28), ("八重山", 24.34, 124.16), ("沖縄", 26.21, 127.68),
+        ]
+        for (key, lat, lon) in table {
+            if name.contains(key) { return (lat, lon) }
+        }
+        return nil
     }
 }

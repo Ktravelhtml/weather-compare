@@ -62,6 +62,7 @@ private enum class NewsFilter(val key: String?, val label: String) {
 fun NewsTab(
     st: UiState,
     onOpenArticle: (NewsItem) -> Unit,
+    onOpenDisasterMap: (DisasterMapMode) -> Unit,
     onRetry: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -142,7 +143,7 @@ fun NewsTab(
                             }
                         }
                     } else if (dis != null) {
-                        item { DisasterFullSection(dis) }
+                        item { DisasterFullSection(dis, onOpenDisasterMap) }
                     } else {
                         item {
                             Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
@@ -244,9 +245,8 @@ private fun NewsRow(item: NewsItem, onClick: () -> Unit) {
 }
 
 @Composable
-fun DisasterSummaryCard(bundle: DisasterBundle, onOpenAll: () -> Unit) {
+fun DisasterSummaryCard(bundle: DisasterBundle, onOpenDisasterMap: (DisasterMapMode) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val uri = LocalUriHandler.current
     val latestQuake = bundle.quakes.firstOrNull()
     val warningAreas = bundle.warnings.size
 
@@ -255,14 +255,14 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenAll: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("全国の地震・警報", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onOpenAll) { Text("一覧を見る") }
+                TextButton(onClick = { onOpenDisasterMap(DisasterMapMode.QUAKE) }) { Text("地図で見る") }
             }
             if (latestQuake != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { uri.openUri(DisasterRepository.YAHOO_QUAKE_URL) }
+                        .clickable { onOpenDisasterMap(DisasterMapMode.QUAKE) }
                         .background(cs.surfaceContainerLow)
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +272,7 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenAll: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(latestQuake.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "${latestQuake.timeText} · M${latestQuake.magnitude} · Yahoo!地震で詳細",
+                            "${latestQuake.timeText} · M${latestQuake.magnitude} · タップして震源マップ",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
                         )
@@ -283,7 +283,7 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenAll: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { uri.openUri(DisasterRepository.YAHOO_WARN_URL) }
+                    .clickable { onOpenDisasterMap(DisasterMapMode.WARNING) }
                     .background(cs.surfaceContainerLow)
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -294,14 +294,14 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenAll: () -> Unit) {
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                Text("Yahoo!警報 ↗", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.Bold)
+                Text("警報マップ 〉", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 @Composable
-private fun DisasterFullSection(bundle: DisasterBundle) {
+private fun DisasterFullSection(bundle: DisasterBundle, onOpenDisasterMap: (DisasterMapMode) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val uri = LocalUriHandler.current
 
@@ -312,7 +312,8 @@ private fun DisasterFullSection(bundle: DisasterBundle) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("最新の地震情報", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { uri.openUri(DisasterRepository.YAHOO_QUAKE_URL) }) { Text("Yahoo!地震 ↗") }
+                    TextButton(onClick = { onOpenDisasterMap(DisasterMapMode.QUAKE) }) { Text("地図で見る") }
+                    TextButton(onClick = { uri.openUri(DisasterRepository.YAHOO_QUAKE_URL) }) { Text("Yahoo! ↗") }
                 }
                 if (bundle.quakes.isEmpty()) {
                     Text("最近の地震情報はありません", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
@@ -322,7 +323,7 @@ private fun DisasterFullSection(bundle: DisasterBundle) {
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { uri.openUri(DisasterRepository.YAHOO_QUAKE_URL) }
+                                .clickable { onOpenDisasterMap(DisasterMapMode.QUAKE) }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -344,7 +345,8 @@ private fun DisasterFullSection(bundle: DisasterBundle) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("各地の警報・注意報（${bundle.warnings.size}地域）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { uri.openUri(DisasterRepository.YAHOO_WARN_URL) }) { Text("Yahoo!警報 ↗") }
+                    TextButton(onClick = { onOpenDisasterMap(DisasterMapMode.WARNING) }) { Text("地図で見る") }
+                    TextButton(onClick = { uri.openUri(DisasterRepository.YAHOO_WARN_URL) }) { Text("Yahoo! ↗") }
                 }
                 if (bundle.warnings.isEmpty()) {
                     Text("現在、発表中の警報・注意報はありません", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)

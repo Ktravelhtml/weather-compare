@@ -5,6 +5,9 @@ struct SoraKurabeApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var vm = WeatherViewModel()
     @State private var showCitySheet = false
+    @State private var disasterMapMode: DisasterMapMode? = nil
+    @AppStorage("onboarding_done_v1") private var onboardingDone = false
+    @State private var showOnboarding = false
 
     init() {
         RainAlertManager.shared.registerBackgroundTask()
@@ -24,7 +27,9 @@ struct SoraKurabeApp: App {
                             TodayView(
                                 vm: vm,
                                 onOpenCityPicker: { showCitySheet = true },
-                                onOpenRadar: { vm.selectTab(.radar) }
+                                onOpenRadar: { vm.selectTab(.radar) },
+                                onOpenDisasterMap: { mode in disasterMapMode = mode },
+                                onOpenOnboarding: { showOnboarding = true }
                             )
                             .scrollContentBackground(.hidden)
                             .background(.clear)
@@ -42,7 +47,7 @@ struct SoraKurabeApp: App {
 
                     Tab(AppTab.news.label, systemImage: AppTab.news.systemImage, value: AppTab.news) {
                         NavigationStack {
-                            NewsTabView(vm: vm)
+                            NewsTabView(vm: vm, onOpenDisasterMap: { mode in disasterMapMode = mode })
                         }
                         .scrollContentBackground(.hidden)
                     }
@@ -58,6 +63,22 @@ struct SoraKurabeApp: App {
             }
             .sheet(isPresented: $showCitySheet) {
                 CityPickerSheet(vm: vm)
+            }
+            .fullScreenCover(item: $disasterMapMode) { mode in
+                if let bundle = vm.disaster.data {
+                    DisasterMapView(bundle: bundle, initialMode: mode, city: vm.city)
+                }
+            }
+            .fullScreenCover(isPresented: $showOnboarding) {
+                OnboardingView {
+                    onboardingDone = true
+                    showOnboarding = false
+                }
+            }
+            .onAppear {
+                if !onboardingDone {
+                    showOnboarding = true
+                }
             }
             .alert(
                 "お知らせ",

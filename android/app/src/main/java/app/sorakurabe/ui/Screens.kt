@@ -97,6 +97,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Share
@@ -156,9 +157,12 @@ fun App(vm: WeatherViewModel) {
     val st by vm.state.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
     var article by remember { mutableStateOf<NewsItem?>(null) }
+    var disasterMapMode by remember { mutableStateOf<DisasterMapMode?>(null) }
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val snackbar = remember { SnackbarHostState() }
     val ctx = LocalContext.current
+    val uiPrefs = remember(ctx) { ctx.getSharedPreferences("sorakurabe_ui", android.content.Context.MODE_PRIVATE) }
+    var showOnboarding by remember { mutableStateOf(!uiPrefs.getBoolean("onboarding_done_v1", false)) }
     var menu by remember { mutableStateOf(false) }
     val rainOn by vm.rainOn.collectAsStateWithLifecycle()
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -233,6 +237,11 @@ fun App(vm: WeatherViewModel) {
                                 onClick = { menu = false; shareWeather(ctx, st) },
                             )
                             DropdownMenuItem(
+                                text = { Text("チュートリアルを見る") },
+                                leadingIcon = { Icon(Icons.Outlined.HelpOutline, null) },
+                                onClick = { menu = false; showOnboarding = true },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("アップデートを確認") },
                                 leadingIcon = { Icon(Icons.Outlined.SystemUpdate, null) },
                                 trailingIcon = { Text("v${app.sorakurabe.update.Updater.currentName(ctx)}", style = MaterialTheme.typography.labelSmall) },
@@ -283,6 +292,7 @@ fun App(vm: WeatherViewModel) {
                 Tab.NEWS -> NewsTab(
                     st = st,
                     onOpenArticle = { article = it },
+                    onOpenDisasterMap = { disasterMapMode = it },
                     onRetry = { vm.loadNews(force = true); vm.loadDisaster(force = true) },
                 )
                 Tab.AI -> SoraAITab(
@@ -304,7 +314,7 @@ fun App(vm: WeatherViewModel) {
                             onRetry = vm::refresh,
                             onSeg = vm::selectSeg,
                             onOpenRadar = { vm.selectTab(Tab.RADAR) },
-                            onOpenDisaster = { vm.selectTab(Tab.NEWS) },
+                            onOpenDisaster = { mode -> disasterMapMode = mode },
                         )
                         else -> RadarTab(st.radar.data!!, st.city)
                     }
@@ -316,6 +326,25 @@ fun App(vm: WeatherViewModel) {
 
     article?.let { item ->
         NewsArticleDialog(item = item, onClose = { article = null })
+    }
+
+    disasterMapMode?.let { mode ->
+        st.disaster.data?.let { bundle ->
+            DisasterMapDialog(
+                bundle = bundle,
+                initialMode = mode,
+                onClose = { disasterMapMode = null },
+            )
+        }
+    }
+
+    if (showOnboarding) {
+        OnboardingDialog(
+            onFinish = {
+                uiPrefs.edit().putBoolean("onboarding_done_v1", true).apply()
+                showOnboarding = false
+            },
+        )
     }
 
     if (picking) CitySheet(
@@ -514,7 +543,7 @@ private fun TodayTab(
     onRetry: () -> Unit,
     onSeg: (Seg) -> Unit,
     onOpenRadar: () -> Unit,
-    onOpenDisaster: () -> Unit,
+    onOpenDisaster: (DisasterMapMode) -> Unit,
 ) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
@@ -526,7 +555,74 @@ private fun TodayTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         st.extras.data?.let { ex ->
-            if (!ex.alerts.isNullOrEmpty()) item { Column { AlertStrip(ex.alerts, ex.alertArea, ex.alertCode) } }
+            item {
+                if (!ex.alerts.isNullOrEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AlertStrip(ex.alerts, ex.alertArea, ex.alertCode)
+                        if (st.disaster.data != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                    onOpenDisaster(DisasterMapMode.WARNING)
+                                },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "全国の警報・地震マップを見る",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text("地図 〉", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = st.disaster.data != null) {
+                                onOpenDisaster(DisasterMapMode.WARNING)
+                            },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF16A34A),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                "${st.city.name}：発表中の警報・注意報なし",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (st.disaster.data != null) {
+                                Text(
+                                    "全国マップ 〉",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         item { NowCard(ok) }
         // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
@@ -592,7 +688,7 @@ private fun TodayTab(
             }
         }
         st.disaster.data?.let { dis ->
-            item { DisasterSummaryCard(dis, onOpenAll = onOpenDisaster) }
+            item { DisasterSummaryCard(dis, onOpenDisasterMap = onOpenDisaster) }
         }
         item { SectionTitle("出典") }
         item {

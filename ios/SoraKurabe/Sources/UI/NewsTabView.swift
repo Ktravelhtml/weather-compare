@@ -28,11 +28,13 @@ private enum NewsFilterOption: String, CaseIterable, Identifiable {
 
 public struct NewsTabView: View {
     @Bindable var vm: WeatherViewModel
+    let onOpenDisasterMap: (DisasterMapMode) -> Void
     @State private var filter: NewsFilterOption = .all
     @State private var selectedArticle: NewsItem? = nil
 
-    public init(vm: WeatherViewModel) {
+    public init(vm: WeatherViewModel, onOpenDisasterMap: @escaping (DisasterMapMode) -> Void = { _ in }) {
         self.vm = vm
+        self.onOpenDisasterMap = onOpenDisasterMap
     }
 
     public var body: some View {
@@ -65,7 +67,7 @@ public struct NewsTabView: View {
 
                     if filter == .disaster {
                         if let dis = vm.disaster.data {
-                            DisasterFullSectionView(bundle: dis)
+                            DisasterFullSectionView(bundle: dis, onOpenDisasterMap: onOpenDisasterMap)
                         } else if vm.disaster.loading {
                             ProgressView("地震・警報を取得中...")
                                 .frame(maxWidth: .infinity, minHeight: 200)
@@ -229,9 +231,8 @@ public struct NewsTabView: View {
 // MARK: - 全国の地震・警報ビュー（Yahoo!災害リンク付き）
 
 public struct DisasterSummaryCardView: View {
-    @Environment(\.openURL) private var openURL
     let bundle: DisasterBundle
-    let onOpenAll: () -> Void
+    let onOpenDisasterMap: (DisasterMapMode) -> Void
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -239,13 +240,13 @@ public struct DisasterSummaryCardView: View {
                 Label("全国の地震・警報", systemImage: "exclamationmark.shield.fill")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Button("一覧を見る", action: onOpenAll)
+                Button("地図で見る") { onOpenDisasterMap(.quake) }
                     .font(.caption.weight(.semibold))
             }
 
             if let q = bundle.quakes.first {
                 Button {
-                    if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
+                    onOpenDisasterMap(.quake)
                 } label: {
                     HStack(spacing: 10) {
                         QuakeIntensityPill(intensity: q.maxIntensity)
@@ -253,7 +254,7 @@ public struct DisasterSummaryCardView: View {
                             Text(q.epicenter)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
-                            Text("\(q.timeText) · M\(q.magnitude) · Yahoo!地震 ↗")
+                            Text("\(q.timeText) · M\(q.magnitude) · タップして震源マップ")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -266,14 +267,14 @@ public struct DisasterSummaryCardView: View {
             }
 
             Button {
-                if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
+                onOpenDisasterMap(.warning)
             } label: {
                 HStack {
                     Text(bundle.warnings.isEmpty ? "現在、全国の警報・注意報はありません" : "全国 \(bundle.warnings.count)地域で警報・注意報を発表中")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Text("Yahoo!警報 ↗")
+                    Text("警報マップ 〉")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(Color.accentColor)
                 }
@@ -290,6 +291,7 @@ public struct DisasterSummaryCardView: View {
 private struct DisasterFullSectionView: View {
     @Environment(\.openURL) private var openURL
     let bundle: DisasterBundle
+    let onOpenDisasterMap: (DisasterMapMode) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -297,7 +299,9 @@ private struct DisasterFullSectionView: View {
                 HStack {
                     Text("最新の地震情報").font(.subheadline.weight(.bold))
                     Spacer()
-                    Button("Yahoo!地震 ↗") {
+                    Button("地図で見る") { onOpenDisasterMap(.quake) }
+                        .font(.caption.weight(.semibold))
+                    Button("Yahoo! ↗") {
                         if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
                     }
                     .font(.caption.weight(.semibold))
@@ -307,7 +311,7 @@ private struct DisasterFullSectionView: View {
                 } else {
                     ForEach(bundle.quakes) { q in
                         Button {
-                            if let u = URL(string: DisasterRepository.yahooQuakeURL) { openURL(u) }
+                            onOpenDisasterMap(.quake)
                         } label: {
                             HStack(spacing: 10) {
                                 QuakeIntensityPill(intensity: q.maxIntensity)
@@ -330,7 +334,9 @@ private struct DisasterFullSectionView: View {
                 HStack {
                     Text("各地の警報・注意報（\(bundle.warnings.count)地域）").font(.subheadline.weight(.bold))
                     Spacer()
-                    Button("Yahoo!警報 ↗") {
+                    Button("地図で見る") { onOpenDisasterMap(.warning) }
+                        .font(.caption.weight(.semibold))
+                    Button("Yahoo! ↗") {
                         if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
                     }
                     .font(.caption.weight(.semibold))
@@ -341,7 +347,7 @@ private struct DisasterFullSectionView: View {
                     ForEach(bundle.warnings.prefix(25)) { pref in
                         let col: Color = pref.maxLevel >= 5 ? .purple : (pref.maxLevel >= 3 ? .red : .orange)
                         Button {
-                            if let u = URL(string: DisasterRepository.yahooWarnURL) { openURL(u) }
+                            onOpenDisasterMap(.warning)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(pref.areaName).font(.caption.weight(.bold)).foregroundStyle(.primary)

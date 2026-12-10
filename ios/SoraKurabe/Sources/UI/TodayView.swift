@@ -5,6 +5,8 @@ public struct TodayView: View {
     @Bindable var vm: WeatherViewModel
     let onOpenCityPicker: () -> Void
     let onOpenRadar: () -> Void
+    let onOpenDisasterMap: (DisasterMapMode) -> Void
+    let onOpenOnboarding: () -> Void
 
     public var body: some View {
         ZStack {
@@ -18,9 +20,57 @@ public struct TodayView: View {
                 // 現在の天気ヒーローカード（3社信頼度バッジ付き）
                 NowHeroCard(vm: vm)
 
-                // 気象庁 警報・注意報（発令時のみ）
-                if let ex = vm.extras.data, let alerts = ex.alerts, !alerts.isEmpty {
-                    AlertStripView(alerts: alerts, area: ex.alertArea, class20: ex.alertCode)
+                // 現在地の気象庁 警報・注意報ステータス（常時表示）
+                if let ex = vm.extras.data {
+                    if let alerts = ex.alerts, !alerts.isEmpty {
+                        VStack(spacing: 6) {
+                            AlertStripView(alerts: alerts, area: ex.alertArea, class20: ex.alertCode)
+                            if vm.disaster.data != nil {
+                                Button {
+                                    onOpenDisasterMap(.warning)
+                                } label: {
+                                    HStack {
+                                        Text("全国の警報・地震マップを見る")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Color.accentColor)
+                                        Spacer()
+                                        Image(systemName: "map")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .liquidGlassCard(cornerRadius: 14)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } else {
+                        Button {
+                            if vm.disaster.data != nil {
+                                onOpenDisasterMap(.warning)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.shield.fill")
+                                    .foregroundStyle(.green)
+                                    .font(.subheadline)
+                                Text("\(vm.city.name)：発表中の警報・注意報なし")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if vm.disaster.data != nil {
+                                    Text("全国マップ 〉")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .liquidGlassCard(cornerRadius: 16)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
@@ -56,9 +106,7 @@ public struct TodayView: View {
 
                 // 全国の地震・警報サマリー
                 if let dis = vm.disaster.data {
-                    DisasterSummaryCardView(bundle: dis) {
-                        vm.selectTab(.news)
-                    }
+                    DisasterSummaryCardView(bundle: dis, onOpenDisasterMap: onOpenDisasterMap)
                 }
 
                 // 生活指数・日の出入り・天気概況
@@ -112,8 +160,13 @@ public struct TodayView: View {
                     .foregroundStyle(.secondary)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                ShareLink(item: vm.shareText()) {
-                    Image(systemName: "square.and.arrow.up")
+                HStack(spacing: 12) {
+                    Button(action: onOpenOnboarding) {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    ShareLink(item: vm.shareText()) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
                 }
             }
         }
