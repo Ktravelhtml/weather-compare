@@ -15,7 +15,7 @@ final class ParserAndLogicTests: XCTestCase {
 
         let c = WeatherClassifier.classify("大雨・嵐")
         XCTAssertEqual(c?.main, .heavyRain)
-        XCTAssertEqual(c?.join, .none)
+        XCTAssertEqual(c?.join, WxJoin.none)
     }
 
     func testUmbrellaConsensus() {
