@@ -400,3 +400,56 @@ fun PressureChartCard(forecast: PressureForecast) {
         }
     }
 }
+
+@Composable
+fun WeatherMetricsGrid(
+    humidity: Double?,
+    temp: Double?,
+    wind: Double?,
+    windDir: String?,
+    hpa: Double?,
+    pressureRiskLabel: String?,
+    maxUv: Double?,
+    feelsLike: Double?,
+    clothingTitle: String?,
+) {
+    val dewPoint = if (temp != null && humidity != null && humidity > 0) {
+        val a = 17.27
+        val b = 237.7
+        val gamma = (a * temp) / (b + temp) + kotlin.math.ln(humidity / 100.0)
+        (b * gamma) / (a - gamma)
+    } else null
+
+    val uvSub = when {
+        maxUv == null -> "—"
+        maxUv >= 8 -> "非常に強い"
+        maxUv >= 6 -> "強い・対策推奨"
+        maxUv >= 3 -> "中程度"
+        else -> "弱い"
+    }
+
+    val tiles = listOf(
+        Triple("湿度", humidity?.let { "${it.toInt()}%" } ?: "—", dewPoint?.let { "露点 ${String.format(Locale.US, "%.1f", it)}°" } ?: "—"),
+        Triple("風速", wind?.let { "${String.format(Locale.US, "%.1f", it)} m/s" } ?: "—", windDir?.let { "${it}の風" } ?: "穏やか"),
+        Triple("気圧", hpa?.let { "${it.toInt()} hPa" } ?: "—", pressureRiskLabel ?: "—"),
+        Triple("最大UV", maxUv?.let { String.format(Locale.US, "%.1f", it) } ?: "—", uvSub),
+        Triple("体感温度", feelsLike?.let { "${String.format(Locale.US, "%.1f", it)}°" } ?: "—", clothingTitle ?: "—"),
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        tiles.chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (title, value, sub) ->
+                    ElevatedCard(Modifier.weight(1f)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}

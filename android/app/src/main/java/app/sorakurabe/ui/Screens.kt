@@ -530,6 +530,22 @@ private fun TodayTab(
         st.pressure.data?.let { p ->
             item { PressureChartCard(p) }
         }
+        item {
+            val cur = ok[Source.TENKI]?.current?.takeIf { it.temp != null } ?: ok[Source.WEATHERNEWS]?.current
+            val hrFirst = (st.hourly.data?.results?.get(Source.WEATHERNEWS) as? SourceResult.Ok)?.data?.points?.firstOrNull()
+                ?: (st.hourly.data?.results?.get(Source.TENKI) as? SourceResult.Ok)?.data?.points?.firstOrNull()
+            WeatherMetricsGrid(
+                humidity = cur?.humidity ?: ok[Source.WEATHERNEWS]?.current?.humidity,
+                temp = cur?.temp,
+                wind = cur?.wind ?: hrFirst?.wind,
+                windDir = hrFirst?.windDir,
+                hpa = st.pressure.data?.currentHpa ?: cur?.pressure,
+                pressureRiskLabel = st.pressure.data?.risk?.label,
+                maxUv = st.pressure.data?.maxUVToday,
+                feelsLike = st.clothingAdvice?.feelsLike,
+                clothingTitle = st.clothingAdvice?.title,
+            )
+        }
         st.extras.data?.let { ex ->
             item { SunCard(ex.sun) }
             if (ex.indexes.isNotEmpty()) {

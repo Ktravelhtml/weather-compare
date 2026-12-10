@@ -161,15 +161,14 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
         value = runCatching { WashRepository.load(city.lat, city.lon, kind) }.getOrNull()
     }
 
-    // 干し始めの候補：今日・明日の 5〜16時（データの終わりの3時間は除く）
+    // 干し始めの候補：「今」を必ず先頭に含め、今日・明日の 5〜16時を並べる
     val last = bySource.values.mapNotNull { pts -> pts.maxOfOrNull { it.time } }.maxOrNull() ?: return
     val starts = generateSequence(now) { it.plusHours(1) }
         .takeWhile { !it.isAfter(last.minusHours(3)) && it.isBefore(now.plusHours(36)) }
-        .filter { it.hour in 5..16 && !it.toLocalDate().isAfter(now.toLocalDate().plusDays(1)) }.toList()
+        .filter { (it == now || it.hour in 5..16) && !it.toLocalDate().isAfter(now.toLocalDate().plusDays(1)) }.toList()
     if (starts.isEmpty()) return
-    // 朝〜昼なら今、夕方以降なら明日の朝8時を最初に出す
-    val defaultIdx = if (now.hour in 5..14) 0
-    else starts.indexOfFirst { it.toLocalDate() == now.toLocalDate().plusDays(1) && it.hour == 8 }.coerceAtLeast(0)
+    // 常に「今」を初期表示にする（夕方以降も今干した場合の予測をすぐ確認でき、右に動かせば明日朝も確認可能）
+    val defaultIdx = 0
     var pos by rememberSaveable(city.id, now) { mutableFloatStateOf(defaultIdx.toFloat()) }
     val idx = pos.roundToInt().coerceIn(0, starts.lastIndex)
     val start = starts[idx]
@@ -228,7 +227,7 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Text(whenText(starts.first()), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Text(if (starts.first() == now) "今(${now.hour}時)" else whenText(starts.first()), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
             Text(whenText(starts.last()), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
         }

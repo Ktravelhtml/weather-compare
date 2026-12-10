@@ -2,6 +2,7 @@
 
 package app.sorakurabe.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
@@ -9,6 +10,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -136,7 +147,7 @@ fun RadarTab(n: Nowcast, city: City) {
         item { NowcastSummary(n) }
         item {
             ElevatedCard {
-                RadarMap(n, index, city, zoom.z)
+                RadarMap(n, index, city, zoom) { nextZoom -> zoom = nextZoom }
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     FilledTonalIconButton(onClick = { playing = !playing }) {
                         Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "停止" else "再生")
@@ -251,6 +262,37 @@ private object TileBitmaps {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }?.also { cache.put(url, it) }
     }
+
+    /** 気象庁ナウキャスト用：偶数ズーム (4,6,8,10) 以外は親タイルから切り出して拡大する */
+    suspend fun getJmaOverscaled(frame: RadarFrame, z: Int, x: Int, y: Int): ImageBitmap? {
+        val nativeZ = when {
+            z >= 10 -> 10
+            z >= 8 -> 8
+            z >= 6 -> 6
+            else -> 4
+        }
+        if (z == nativeZ) return get(frame.tileUrl(z, x, y))
+
+        val cacheKey = "crop:${frame.tileUrl(z, x, y)}"
+        cache.get(cacheKey)?.let { return it }
+
+        val dz = z - nativeZ
+        val px = x shr dz
+        val py = y shr dz
+        val parentUrl = frame.tileUrl(nativeZ, px, py)
+        val bytes = runCatching { TileCache.get(parentUrl) }.getOrNull() ?: return null
+        return withContext(Dispatchers.Default) {
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+            val div = 1 shl dz
+            val lx = x - (px shl dz)
+            val ly = y - (py shl dz)
+            val cw = (raw.width / div).coerceAtLeast(1)
+            val ch = (raw.height / div).coerceAtLeast(1)
+            val sx = (lx * cw).coerceIn(0, (raw.width - cw).coerceAtLeast(0))
+            val sy = (ly * ch).coerceIn(0, (raw.height - ch).coerceAtLeast(0))
+            Bitmap.createBitmap(raw, sx, sy, cw, ch).asImageBitmap()
+        }?.also { cache.put(cacheKey, it) }
+    }
 }
 
 /** 濃色テーマ用：淡色地図をグレーにしてから反転し、暗い地図にする */
@@ -266,48 +308,95 @@ private val DARK_MAP = ColorFilter.colorMatrix(
 )
 
 @Composable
-private fun RadarMap(n: Nowcast, index: Int, city: City, z: Int) {
+private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoomPreset: (Zoom) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val dark = LocalWx.current.dark
     val frame = n.frames[index.coerceIn(0, n.frames.lastIndex)]
     val density = LocalDensity.current
 
+    val cityWorldX = remember(city.lon) { TileMath.x(city.lon, 0) }
+    val cityWorldY = remember(city.lat) { TileMath.y(city.lat, 0) }
+    var centerWorldX by remember(city.id) { mutableDoubleStateOf(cityWorldX) }
+    var centerWorldY by remember(city.id) { mutableDoubleStateOf(cityWorldY) }
+    var zoomFloat by remember(city.id) { mutableFloatStateOf(zoomPreset.z.toFloat()) }
+
+    LaunchedEffect(zoomPreset) {
+        if (abs(zoomFloat - zoomPreset.z) >= 0.9f) {
+            zoomFloat = zoomPreset.z.toFloat()
+        }
+    }
+
+    val z = floor(zoomFloat).toInt().coerceIn(5, 13)
+    val scale = 2.0.pow((zoomFloat - z).toDouble()).toFloat()
+    val isPanned = abs(centerWorldX - cityWorldX) > 0.0005 || abs(centerWorldY - cityWorldY) > 0.0005
+
     BoxWithConstraints(
         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
             .background(if (dark) Color(0xFF1C2026) else Color(0xFFEFF1F3))
+            .pointerInput(city.id) {
+                val baseTilePx = with(density) { TILE.toPx() }
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    val nextZoom = (zoomFloat + (ln(gestureZoom.toDouble()) / ln(2.0)).toFloat()).coerceIn(5.0f, 13.0f)
+                    val worldPx = baseTilePx * 2.0.pow(nextZoom.toDouble())
+                    centerWorldX = (centerWorldX - pan.x / worldPx).coerceIn(0.05, 0.95)
+                    centerWorldY = (centerWorldY - pan.y / worldPx).coerceIn(0.05, 0.95)
+                    zoomFloat = nextZoom
+                }
+            }
     ) {
-        val tPx = with(density) { TILE.toPx() }
+        val baseTilePx = with(density) { TILE.toPx() }
+        val effTilePx = baseTilePx * scale
+        val effTileDp = with(density) { effTilePx.toDp() }
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
-        val left = TileMath.x(city.lon, z) * tPx - wPx / 2
-        val top = TileMath.y(city.lat, z) * tPx - hPx / 2
-        val xs = floor(left / tPx).toInt()..floor((left + wPx) / tPx).toInt()
-        val ys = floor(top / tPx).toInt()..floor((top + hPx) / tPx).toInt()
+        val nTiles = 1 shl z
+        val left = centerWorldX * nTiles * effTilePx - wPx / 2.0
+        val top = centerWorldY * nTiles * effTilePx - hPx / 2.0
+        val xs = floor(left / effTilePx).toInt()..floor((left + wPx) / effTilePx).toInt()
+        val ys = floor(top / effTilePx).toInt()..floor((top + hPx) / effTilePx).toInt()
         val tiles = xs.flatMap { x -> ys.map { y -> x to y } }
 
-        // 再生を滑らかにするため、全コマのタイルを先に読んでおく
-        LaunchedEffect(n.fetchedAt, z, city.id) {
+        // 再生を滑らかにするため、現在表示領域の親偶数ズームタイルを先読み
+        LaunchedEffect(n.fetchedAt, z, xs.first, ys.first) {
             val gate = Semaphore(6)
-            n.frames.sortedBy { kotlin.math.abs(n.frames.indexOf(it) - n.nowIndex) }.forEach { f ->
-                tiles.forEach { (x, y) -> launch { gate.withPermit { runCatching { TileCache.get(f.tileUrl(z, x, y)) } } } }
+            val nativeZ = when {
+                z >= 10 -> 10
+                z >= 8 -> 8
+                z >= 6 -> 6
+                else -> 4
+            }
+            val dz = (z - nativeZ).coerceAtLeast(0)
+            val parentTiles = tiles.map { (x, y) -> (x shr dz) to (y shr dz) }.distinct()
+            n.frames.sortedBy { abs(n.frames.indexOf(it) - n.nowIndex) }.forEach { f ->
+                parentTiles.forEach { (px, py) ->
+                    launch { gate.withPermit { runCatching { TileCache.get(f.tileUrl(nativeZ, px, py)) } } }
+                }
             }
         }
 
         tiles.forEach { (x, y) ->
-            val off = IntOffset((x * tPx - left).roundToInt(), (y * tPx - top).roundToInt())
+            val off = IntOffset((x * effTilePx - left).roundToInt(), (y * effTilePx - top).roundToInt())
             key(z, x, y) {
-                val m = Modifier.offset { off }.size(TILE)
+                val m = Modifier.offset { off }.size(effTileDp)
                 Tile("$GSI/$z/$x/$y.png", m, if (dark) DARK_MAP else null, 1f)
-                Tile(frame.tileUrl(z, x, y), m, null, 0.82f)
+                JmaRadarTile(frame, z, x, y, m, 0.80f)
             }
         }
 
-        // 地点
+        // 地点ピン（地図と一緒に動く）
+        val pinX = (cityWorldX * nTiles * effTilePx - left).roundToInt()
+        val pinY = (cityWorldY * nTiles * effTilePx - top).roundToInt()
+        val pinHalf = with(density) { 7.dp.toPx().roundToInt() }
         Box(
-            Modifier.align(Alignment.Center).size(14.dp).clip(CircleShape).background(cs.primary)
+            Modifier
+                .offset { IntOffset(pinX - pinHalf, pinY - pinHalf) }
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(cs.primary)
                 .border(2.5.dp, Color.White, CircleShape)
         )
-        // 時刻
+
+        // 時刻バッジ（左上）
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = if (frame.forecast) cs.tertiaryContainer else cs.surface.copy(alpha = 0.92f),
@@ -327,7 +416,46 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, z: Int) {
                 )
             }
         }
+
+        // 右下：ズーム操作＆現在地へ戻るボタン
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            if (isPanned) {
+                FilledTonalIconButton(
+                    onClick = { centerWorldX = cityWorldX; centerWorldY = cityWorldY },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Filled.MyLocation, "現在地へ戻る", Modifier.size(18.dp))
+                }
+            }
+            FilledTonalIconButton(
+                onClick = { zoomFloat = (zoomFloat + 1f).coerceAtMost(13f) },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Filled.Add, "拡大", Modifier.size(18.dp))
+            }
+            FilledTonalIconButton(
+                onClick = { zoomFloat = (zoomFloat - 1f).coerceAtLeast(5f) },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(Icons.Filled.Remove, "縮小", Modifier.size(18.dp))
+            }
+        }
     }
+}
+
+@Composable
+private fun JmaRadarTile(frame: RadarFrame, z: Int, x: Int, y: Int, modifier: Modifier, alpha: Float) {
+    val keyUrl = frame.tileUrl(z, x, y)
+    var bmp by remember(z, x, y) { mutableStateOf(TileBitmaps.peek("crop:$keyUrl") ?: TileBitmaps.peek(keyUrl)) }
+    LaunchedEffect(keyUrl) {
+        bmp = TileBitmaps.getJmaOverscaled(frame, z, x, y)
+    }
+    bmp?.let { Image(it, null, modifier, contentScale = ContentScale.FillBounds, alpha = alpha) }
+        ?: Box(modifier)
 }
 
 /** 1枚のタイル。新しい画像が読めるまで前の画像を出し続ける（再生時のちらつき防止） */
