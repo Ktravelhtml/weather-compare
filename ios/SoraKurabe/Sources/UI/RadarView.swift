@@ -268,13 +268,14 @@ private struct JMARadarMapView: UIViewRepresentable {
 
 // MARK: - Custom Tile Overlay (Overscales z=10 tiles when zoomed in past z=10)
 
-private struct TileResultBox: @unchecked Sendable {
-    let complete: (Data?, Error?) -> Void
-}
-
 private final class JMARadarTileOverlay: MKTileOverlay {
     private static let nativeMaxZ = 10
     private static let nativeMinZ = 4
+    nonisolated(unsafe) private static let tileCache: NSCache<NSURL, NSData> = {
+        let c = NSCache<NSURL, NSData>()
+        c.countLimit = 400
+        return c
+    }()
     private let radarFrame: RadarFrame
 
     init(frame: RadarFrame) {
@@ -287,40 +288,52 @@ private final class JMARadarTileOverlay: MKTileOverlay {
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let box = TileResultBox(complete: result)
-        let frame = self.radarFrame
         let z = path.z
         let x = path.x
         let y = path.y
 
         if z < Self.nativeMinZ {
-            box.complete(nil, nil)
+            result(nil, nil)
             return
         }
 
-        Task {
-            if z <= Self.nativeMaxZ {
-                let url = frame.tileURL(z: z, x: x, y: y)
-                let data = try? await TileCache.shared.get(url)
-                box.complete(data, nil)
+        let targetURL: URL
+        let cropInfo: (dz: Int, localX: Int, localY: Int)?
+        if z <= Self.nativeMaxZ {
+            targetURL = radarFrame.tileURL(z: z, x: x, y: y)
+            cropInfo = nil
+        } else {
+            let dz = z - Self.nativeMaxZ
+            let parentX = x >> dz
+            let parentY = y >> dz
+            targetURL = radarFrame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
+            cropInfo = (dz, x - (parentX << dz), y - (parentY << dz))
+        }
+
+        if let cached = Self.tileCache.object(forKey: targetURL as NSURL) as Data? {
+            if let c = cropInfo {
+                result(Self.cropAndScale(pngData: cached, dz: c.dz, localX: c.localX, localY: c.localY), nil)
             } else {
-                let dz = z - Self.nativeMaxZ
-                let parentX = x >> dz
-                let parentY = y >> dz
-                let url = frame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
-                guard let parentData = try? await TileCache.shared.get(url),
-                      let upscaled = Self.cropAndScale(
-                        pngData: parentData,
-                        dz: dz,
-                        localX: x - (parentX << dz),
-                        localY: y - (parentY << dz)
-                      ) else {
-                    box.complete(nil, nil)
-                    return
-                }
-                box.complete(upscaled, nil)
+                result(cached, nil)
+            }
+            return
+        }
+
+        let task = URLSession.shared.dataTask(with: targetURL) { data, response, _ in
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data, !data.isEmpty else {
+                result(nil, nil)
+                return
+            }
+            Self.tileCache.setObject(data as NSData, forKey: targetURL as NSURL)
+            if let c = cropInfo {
+                result(Self.cropAndScale(pngData: data, dz: c.dz, localX: c.localX, localY: c.localY), nil)
+            } else {
+                result(data, nil)
             }
         }
+        task.resume()
     }
 
     /// 256×256 の親タイル (z=10) から高ズームの該当領域を切り出して 256×256 PNG に拡大する
