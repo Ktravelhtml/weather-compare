@@ -9,8 +9,9 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "1"
+    SORA_AI_API_KEY: ""
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: "6TRAG8CLMF"
     CODE_SIGN_STYLE: Automatic
@@ -52,6 +53,7 @@ targets:
           - fetch
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+        SoraAIAPIKey: $(SORA_AI_API_KEY)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sorakurabe.ios

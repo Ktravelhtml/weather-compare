@@ -8,10 +8,12 @@ public enum Feed: CaseIterable, Hashable, Sendable {
     case weekly
     case radar
     case extras
+    case pressure
 
     public var staleSeconds: TimeInterval {
         switch self {
         case .radar: return 5 * 60
+        case .pressure: return 15 * 60
         default: return 10 * 60
         }
     }
@@ -39,7 +41,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
 
     public var baseFeeds: [Feed] {
         switch self {
-        case .today: return [.overview, .hourly, .extras]
+        case .today: return [.overview, .hourly, .extras, .pressure]
         case .radar: return [.radar]
         }
     }
@@ -92,6 +94,15 @@ public final class WeatherViewModel {
     public var weekly = FeedState<WeatherBundle<[WeekDay]>>()
     public var radar = FeedState<Nowcast>()
     public var extras = FeedState<Extras>()
+    public var pressure = FeedState<PressureForecast>()
+
+    public var aiBriefing: String? = nil
+    public var aiBriefingCityId: String? = nil
+    public var aiBriefingLoading: Bool = false
+    public var aiBriefingError: String? = nil
+    public var aiChatMessages: [SoraAIMessage] = []
+    public var aiChatLoading: Bool = false
+    private var aiBriefingTask: Task<Void, Never>? = nil
 
     public var places: [City] = []
     public var locating: Bool = false
@@ -134,6 +145,7 @@ public final class WeatherViewModel {
             case .weekly: return weekly.loading
             case .radar: return radar.loading
             case .extras: return extras.loading
+            case .pressure: return pressure.loading
             }
         }
     }
@@ -162,6 +174,138 @@ public final class WeatherViewModel {
         return "\(t) 更新"
     }
 
+    public var consensusReport: ConsensusReport? {
+        ConsensusAnalyzer.analyze(overview: overview.data, hourly: hourly.data)
+    }
+
+    public var clothingAdvice: ClothingAdvice? {
+        let ov = overview.data
+        let cur = ov?.results[.tenki]?.value?.current?.temp != nil
+            ? ov?.results[.tenki]?.value?.current
+            : ov?.results[.weathernews]?.value?.current
+        let todays = WeatherSource.allCases.compactMap { ov?.results[$0]?.value?.days.first }
+        let avgHigh = todays.compactMap(\.high).isEmpty ? nil : todays.compactMap(\.high).reduce(0, +) / todays.compactMap(\.high).count
+        let avgLow = todays.compactMap(\.low).isEmpty ? nil : todays.compactMap(\.low).reduce(0, +) / todays.compactMap(\.low).count
+        let windMs = cur?.wind
+            ?? hourly.data?.results[.weathernews]?.value?.points.first?.wind
+            ?? hourly.data?.results[.tenki]?.value?.points.first?.wind
+        return ComfortCalculator.evaluate(
+            temp: cur?.temp,
+            humidity: cur?.humidity,
+            windMs: windMs,
+            openMeteoApparent: pressure.data?.currentApparentTemp,
+            dailyHigh: avgHigh,
+            dailyLow: avgLow
+        )
+    }
+
+    /// クイック切替・スワイプ用のピン留め地点一覧
+    public var quickSwitchCities: [City] {
+        var list: [City] = []
+        if let here = CityPrefs.cachedHere() {
+            list.append(here)
+        }
+        for p in places where !list.contains(where: { $0.id == p.id }) {
+            list.append(p)
+        }
+        if !list.contains(where: { $0.id == city.id }) {
+            list.append(city)
+        }
+        return list
+    }
+
+    public func switchCityByOffset(_ delta: Int) {
+        let list = quickSwitchCities
+        guard list.count > 1, let idx = list.firstIndex(where: { $0.id == city.id }) else { return }
+        let nextIdx = (idx + delta + list.count) % list.count
+        selectCity(list[nextIdx].id)
+    }
+
+    public func buildAIContext() -> String {
+        var lines: [String] = ["地点: \(city.name)"]
+        if let ov = overview.data {
+            for s in WeatherSource.allCases {
+                if let val = ov.results[s]?.value {
+                    if let cur = val.current, let t = cur.temp {
+                        lines.append("\(s.shortLabel)現在: \(cur.weather ?? "") \(formatTemp1(t))℃ 湿度\(cur.humidity.map { "\(Int($0))%" } ?? "不明")")
+                    }
+                    if let d0 = val.days.first {
+                        let maxPop = d0.precip.compactMap { $0 }.max()
+                        lines.append("\(s.shortLabel)今日: \(d0.weather) 最高\(d0.high.map { "\($0)℃" } ?? "—") 最低\(d0.low.map { "\($0)℃" } ?? "—") 最大降水確率\(maxPop.map { "\($0)%" } ?? "—")")
+                    }
+                    if val.days.count > 1 {
+                        let d1 = val.days[1]
+                        lines.append("\(s.shortLabel)明日: \(d1.weather) 最高\(d1.high.map { "\($0)℃" } ?? "—") 最低\(d1.low.map { "\($0)℃" } ?? "—")")
+                    }
+                }
+            }
+        }
+        if let c = consensusReport {
+            lines.append("3社一致度: \(c.score)% (\(c.headline): \(c.detail))")
+        }
+        if let cloth = clothingAdvice {
+            lines.append("体感温度: \(formatTemp1(cloth.feelsLike))℃ おすすめ服装: \(cloth.title)")
+            if let heat = cloth.heatstroke {
+                lines.append("熱中症警戒: \(heat.rawValue)")
+            }
+        }
+        if let p = pressure.data {
+            let hpaStr = p.currentHpa.map { String(format: "%.1fhPa", $0) } ?? "不明"
+            let dropStr = String(format: "%.1fhPa", p.maxDrop6h)
+            lines.append("気圧: 現在\(hpaStr) 6時間最大変化\(dropStr) リスク:\(p.risk.rawValue)")
+            if let uv = p.maxUVToday {
+                lines.append("最大UV指数: \(String(format: "%.1f", uv))")
+            }
+        }
+        if let alerts = extras.data?.alerts, !alerts.isEmpty {
+            lines.append("気象庁警報注意報: \(alerts.map(\.name).joined(separator: "・"))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public func loadAIBriefing(force: Bool = false) {
+        guard SoraAIService.isConfigured else { return }
+        guard overview.data != nil else { return }
+        if !force && aiBriefingCityId == city.id && aiBriefing != nil { return }
+        aiBriefingTask?.cancel()
+        let targetCityId = city.id
+        let ctx = buildAIContext()
+        aiBriefingLoading = true
+        aiBriefingError = nil
+        aiBriefingTask = Task {
+            do {
+                let text = try await SoraAIService.shared.generateBriefing(cityId: targetCityId, context: ctx, force: force)
+                guard !Task.isCancelled, city.id == targetCityId else { return }
+                aiBriefing = text
+                aiBriefingCityId = targetCityId
+                aiBriefingLoading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                aiBriefingLoading = false
+                aiBriefingError = error.localizedDescription
+            }
+        }
+    }
+
+    public func askSoraAI(_ question: String) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !aiChatLoading else { return }
+        let history = aiChatMessages
+        aiChatMessages.append(SoraAIMessage(role: .user, text: q))
+        aiChatLoading = true
+        let ctx = buildAIContext()
+        Task {
+            do {
+                let ans = try await SoraAIService.shared.ask(question: q, context: ctx, history: history)
+                aiChatMessages.append(SoraAIMessage(role: .assistant, text: ans))
+                aiChatLoading = false
+            } catch {
+                aiChatMessages.append(SoraAIMessage(role: .assistant, text: "ごめんなさい、うまく取得できませんでした（\(error.localizedDescription)）"))
+                aiChatLoading = false
+            }
+        }
+    }
+
     public func selectTab(_ newTab: AppTab) {
         tab = newTab
         loadActiveFeeds(force: false)
@@ -181,6 +325,9 @@ public final class WeatherViewModel {
         CityPrefs.setSelectedCityID(id)
         let target = places.first(where: { $0.id == id }) ?? defaultCity(id: id)
         city = target
+        aiBriefing = nil
+        aiBriefingCityId = nil
+        aiChatMessages = []
         cancelAllTasks()
         loadActiveFeeds(force: true)
     }
@@ -213,6 +360,9 @@ public final class WeatherViewModel {
                     weekly = FeedState()
                     radar = FeedState()
                     extras = FeedState()
+                    pressure = FeedState()
+                    aiBriefing = nil
+                    aiBriefingCityId = nil
                     loadActiveFeeds(force: true)
                 }
             } catch {
@@ -301,6 +451,8 @@ public final class WeatherViewModel {
     private func cancelAllTasks() {
         for (_, t) in tasks { t.cancel() }
         tasks.removeAll()
+        aiBriefingTask?.cancel()
+        aiBriefingTask = nil
     }
 
     private func needsLoad(_ feed: Feed) -> Bool {
@@ -312,6 +464,7 @@ public final class WeatherViewModel {
         case .weekly: (cid, loadedAt) = (weekly.cityId, weekly.loadedAt)
         case .radar: (cid, loadedAt) = (radar.cityId, radar.loadedAt)
         case .extras: (cid, loadedAt) = (extras.cityId, extras.loadedAt)
+        case .pressure: (cid, loadedAt) = (pressure.cityId, pressure.loadedAt)
         }
         if cid != city.id { return true }
         guard let loadedAt else { return true }
@@ -340,6 +493,7 @@ public final class WeatherViewModel {
                 guard !Task.isCancelled, city.id == targetCity.id else { return }
                 overview = FeedState(data: b, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
                 WidgetCenter.shared.reloadAllTimelines()
+                loadAIBriefing(force: false)
 
             case .hourly:
                 let b = await WeatherRepository.hourly(city: targetCity)
@@ -367,6 +521,18 @@ public final class WeatherViewModel {
                 let ex = await ExtrasRepository.load(city: targetCity)
                 guard !Task.isCancelled, city.id == targetCity.id else { return }
                 extras = FeedState(data: ex, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
+
+            case .pressure:
+                do {
+                    let p = try await PressureRepository.fetch(city: targetCity)
+                    guard !Task.isCancelled, city.id == targetCity.id else { return }
+                    pressure = FeedState(data: p, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    pressure.loading = false
+                    pressure.error = WeatherRepository.friendlyError(error)
+                    pressure.loadedAt = Date()
+                }
             }
         }
     }
@@ -378,6 +544,7 @@ public final class WeatherViewModel {
         case .weekly: weekly.loading = flag; if flag { weekly.error = nil }
         case .radar: radar.loading = flag; if flag { radar.error = nil }
         case .extras: extras.loading = flag; if flag { extras.error = nil }
+        case .pressure: pressure.loading = flag; if flag { pressure.error = nil }
         }
     }
 }

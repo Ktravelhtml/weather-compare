@@ -1,6 +1,11 @@
 name: iOS Native Build & TestFlight (SwiftUI / Liquid Glass)
 
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
     inputs:
       upload_testflight:
@@ -8,9 +13,9 @@ on:
         type: boolean
         default: true
       run_tests:
-        description: Run XCTest on iOS Simulator (uses ~2 extra macOS mins)
+        description: Run XCTest on iOS Simulator
         type: boolean
-        default: false
+        default: true
 
 jobs:
   build-and-deploy:
@@ -36,7 +41,7 @@ jobs:
         run: xcodegen generate
 
       - name: Run unit tests on iOS Simulator
-        if: ${{ inputs.run_tests }}
+        if: ${{ github.event_name == 'push' || inputs.run_tests }}
         working-directory: ios
         run: |
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
@@ -57,12 +62,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Archive & Upload to TestFlight (App Store Connect)
-        if: ${{ inputs.upload_testflight }}
+        if: ${{ github.event_name == 'push' || inputs.upload_testflight }}
         working-directory: ios
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           if [ -z "$ASC_KEY_BASE64" ]; then
             echo "ASC_KEY_BASE64 is not set, skipping TestFlight upload."
@@ -78,6 +84,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -archivePath build/SoraKurabe.xcarchive \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            SORA_AI_API_KEY="${NVIDIA_API_KEY}" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO

@@ -12,7 +12,10 @@ public struct TodayView: View {
 
             ScrollView {
                 VStack(spacing: 14) {
-                // 現在の天気ヒーローカード
+                // ピン留め地点のクイック切替バー
+                PinnedCityBarView(vm: vm, onOpenPicker: onOpenCityPicker)
+
+                // 現在の天気ヒーローカード（3社信頼度バッジ付き）
                 NowHeroCard(vm: vm)
 
                 // 気象庁 警報・注意報（発令時のみ）
@@ -20,10 +23,28 @@ public struct TodayView: View {
                     AlertStripView(alerts: alerts, area: ex.alertArea, class20: ex.alertCode)
                 }
 
+                // ソラAI 今日のひとこと（NVIDIA NIM）
+                SoraAICardView(vm: vm)
+
                 // 4セグメント比較カード（5分 / 1時間 / 今日明日 / 週間）
                 ForecastComparisonCard(vm: vm, onOpenRadar: onOpenRadar)
 
-                // 傘判定カード（これから12時間）
+                // 3社 気温推移インタラクティブグラフ (Swift Charts)
+                if let hourly = vm.hourly.data {
+                    HourlyComparisonChartCardView(bundle: hourly)
+                }
+
+                // 服装・体感温度・UV・熱中症 (WBGT)
+                if let clothing = vm.clothingAdvice {
+                    ComfortAndClothingCardView(advice: clothing, maxUV: vm.pressure.data?.maxUVToday)
+                }
+
+                // 気圧・偏頭痛予報グラフ（頭痛ーるキラー）
+                if let press = vm.pressure.data {
+                    PressureChartCardView(forecast: press)
+                }
+
+                // 傘判定・洗濯指数カード
                 if let hourly = vm.hourly.data {
                     UmbrellaCard(results: hourly.results)
                     LaundryCard(
@@ -49,6 +70,17 @@ public struct TodayView: View {
             .refreshable {
                 await vm.refresh()
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 55)
+                    .onEnded { val in
+                        guard abs(val.translation.width) > abs(val.translation.height) * 1.6 else { return }
+                        if val.translation.width < -55 {
+                            withAnimation(.snappy(duration: 0.25)) { vm.switchCityByOffset(1) }
+                        } else if val.translation.width > 55 {
+                            withAnimation(.snappy(duration: 0.25)) { vm.switchCityByOffset(-1) }
+                        }
+                    }
+            )
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -131,6 +163,11 @@ private struct NowHeroCard: View {
                 Spacer()
 
                 WeatherGlyphView(text: weatherText, size: 58)
+            }
+
+            // 3社信頼度・予報ズレ診断バッジ
+            if let report = vm.consensusReport {
+                ConsensusBadgeView(report: report)
             }
 
             // 3サイトの今日の一覧ミニサマリー
