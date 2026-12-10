@@ -3,6 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { fetchAll } = require('./lib/scrapers');
+const { fetchNews } = require('./lib/news');
 const { CITIES, getCity } = require('./lib/cities');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -26,6 +27,27 @@ function simulateFailure(data) {
   for (const key of SIMULATE_FAIL) {
     if (sources[key]) {
       sources[key] = { ...sources[key], ok: false, error: 'HTTP 503（テスト用の擬似失敗）', location: null, current: null, days: [] };
+    }
+  }
+  return { ...data, sources };
+}
+
+// 動作確認用: SIMULATE_NEWS_FAIL=tenki node server.js で指定ニュースソースを失敗扱いにする（カンマ区切り可）
+const SIMULATE_NEWS_FAIL = (process.env.SIMULATE_NEWS_FAIL || '').split(',').map((s) => s.trim()).filter(Boolean);
+function simulateNewsFailure(data) {
+  if (!SIMULATE_NEWS_FAIL.length || !data || !data.sources) return data;
+  if (Array.isArray(data.sources)) {
+    const sources = data.sources.map((s) =>
+      SIMULATE_NEWS_FAIL.includes(s.key)
+        ? { ...s, ok: false, items: [], error: 'HTTP 503（テスト用の擬似失敗）' }
+        : s
+    );
+    return { ...data, sources };
+  }
+  const sources = { ...data.sources };
+  for (const key of SIMULATE_NEWS_FAIL) {
+    if (sources[key]) {
+      sources[key] = { ...sources[key], ok: false, items: [], error: 'HTTP 503（テスト用の擬似失敗）' };
     }
   }
   return { ...data, sources };
@@ -91,6 +113,16 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     } catch (e) {
       console.error('[api/weather]', e);
+      return sendJson(res, 500, { error: e?.message || String(e) });
+    }
+  }
+
+  if (pathname === '/api/news') {
+    try {
+      const data = simulateNewsFailure(await fetchNews());
+      return sendJson(res, 200, data);
+    } catch (e) {
+      console.error('[api/news]', e);
       return sendJson(res, 500, { error: e?.message || String(e) });
     }
   }

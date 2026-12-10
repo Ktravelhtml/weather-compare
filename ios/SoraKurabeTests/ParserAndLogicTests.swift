@@ -80,4 +80,40 @@ final class ParserAndLogicTests: XCTestCase {
         XCTAssertFalse(frames[0].isForecast)
         XCTAssertTrue(frames[1].isForecast)
     }
+
+    func testNewsParserWeathernewsAndTenkiColumn() throws {
+        let wnHtml = """
+        <a href="/news/202612/100231/" class="card">
+          <p data-text="title">12月11日(金) 各地の気温変化と最適な服装 NEW!</p>
+          <p data-text="date">2026.12.10 16:31</p>
+          <p data-tag="weather">気象</p>
+        </a>
+        <a href="/news/202612/100231/" class="dup">
+          <p data-text="title">重複</p>
+        </a>
+        """
+        let wn = try NewsParser.weathernews(wnHtml)
+        XCTAssertEqual(wn.count, 1)
+        XCTAssertEqual(wn[0].title, "12月11日(金) 各地の気温変化と最適な服装")
+        XCTAssertEqual(wn[0].url, "https://weathernews.jp/news/202612/100231/")
+        XCTAssertEqual(wn[0].category, "気象")
+        XCTAssertEqual(newsDateText(wn[0]), "12/10 16:31")
+
+        let tkHtml = """
+        <ul class="suppl-entries-list">
+          <li>
+            <a href="/mountain/column/123.html">
+              <p class="title">知っておきたい雲の種類 NEW</p>
+              <span class="date-time">2026/12/10</span>
+            </a>
+          </li>
+        </ul>
+        """
+        let tk = try NewsParser.tenkiList(tkHtml, marker: "suppl-entries-list", kind: .column)
+        XCTAssertEqual(tk.count, 1)
+        XCTAssertEqual(tk[0].title, "知っておきたい雲の種類")
+        XCTAssertEqual(tk[0].url, "https://tenki.jp/mountain/column/123.html")
+        XCTAssertNil(tk[0].category)
+        XCTAssertEqual(newsDateText(tk[0]), "12/10")
+    }
 }

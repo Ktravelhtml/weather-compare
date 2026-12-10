@@ -123,6 +123,9 @@ import app.sorakurabe.data.DayForecast
 import app.sorakurabe.data.HourPoint
 import app.sorakurabe.data.Hourly
 import app.sorakurabe.data.JST
+import app.sorakurabe.data.NewsKind
+import app.sorakurabe.data.NewsSource
+import app.sorakurabe.data.dateText
 import app.sorakurabe.data.Overview
 import app.sorakurabe.data.Source
 import app.sorakurabe.data.SourceResult
@@ -280,6 +283,7 @@ fun App(vm: WeatherViewModel) {
                         onOpenRadar = { vm.selectTab(Tab.RADAR) },
                         onRefreshAI = { vm.loadAIBriefing(force = true) },
                         onAskAI = vm::askSoraAI,
+                        onRetryNews = { vm.loadNews(force = true) },
                     )
                     Tab.RADAR -> RadarTab(st.radar.data!!, st.city)
                 }
@@ -476,6 +480,7 @@ private fun TodayTab(
     onOpenRadar: () -> Unit,
     onRefreshAI: () -> Unit,
     onAskAI: (String) -> Unit,
+    onRetryNews: () -> Unit,
 ) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
@@ -563,6 +568,7 @@ private fun TodayTab(
                 }
             }
         }
+        item { NewsCard(st.news, onRetry = onRetryNews) }
         item { SectionTitle("出典") }
         item {
             val urlOf: (Source) -> String = when (st.seg) {
@@ -811,6 +817,113 @@ private fun PrecipStrip(d: DayForecast) {
                     if (v != null && v > 0) {
                         Box(Modifier.fillMaxWidth(v.coerceIn(0, 100) / 100f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(wx.rain))
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewsCard(st: NewsState, onRetry: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val uri = LocalUriHandler.current
+    val fetchedLabel = st.data?.fetchedAt?.let {
+        Instant.ofEpochMilli(it).atZone(JST).format(HHMM) + " 更新"
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("気象ニュース", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                if (fetchedLabel != null) {
+                    Text(fetchedLabel, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+            }
+
+            when {
+                st.data == null && st.loading -> {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    }
+                }
+                st.data == null && st.error != null -> {
+                    SourceError(st.error, onRetry)
+                }
+                st.data != null -> {
+                    st.data.sources.forEachIndexed { idx, src ->
+                        if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
+                        NewsSourceSection(src, onRetry = onRetry, onOpenUrl = { url -> uri.openUri(url) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewsSourceSection(src: NewsSource, onRetry: () -> Unit, onOpenUrl: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val wx = LocalWx.current
+    val dotColor = if (src.key == "weathernews") wx.source(Source.WEATHERNEWS) else wx.source(Source.TENKI)
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+            Text(src.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        }
+        if (!src.ok) {
+            SourceError(src.error ?: "取得できませんでした", onRetry)
+        } else {
+            src.items.take(6).forEachIndexed { i, item ->
+                if (i > 0) HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                val (badgeBg, badgeFg) = when (item.kind) {
+                    NewsKind.NEWS -> cs.primary.copy(alpha = 0.14f) to cs.primary
+                    NewsKind.FORECASTER -> cs.tertiary.copy(alpha = 0.16f) to cs.tertiary
+                    NewsKind.COLUMN -> cs.secondary.copy(alpha = 0.16f) to cs.secondary
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenUrl(item.url) }
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(color = badgeBg, shape = RoundedCornerShape(99.dp)) {
+                            Text(
+                                item.kind.label,
+                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeFg,
+                            )
+                        }
+                        Text(
+                            item.dateText() ?: "—",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        item.category?.let { cat ->
+                            Text(
+                                cat,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        item.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

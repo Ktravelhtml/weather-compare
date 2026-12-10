@@ -15,6 +15,8 @@ import app.sorakurabe.data.ComfortCalculator
 import app.sorakurabe.data.ConsensusAnalyzer
 import app.sorakurabe.data.ConsensusReport
 import app.sorakurabe.data.NowcastRepository
+import app.sorakurabe.data.NewsBundle
+import app.sorakurabe.data.NewsRepository
 import app.sorakurabe.data.Overview
 import app.sorakurabe.data.PressureForecast
 import app.sorakurabe.data.PressureRepository
@@ -85,6 +87,14 @@ data class FeedState<D>(
     val cityId: String? = null,
 )
 
+/** ニュース取得状態（都市に依存しない） */
+data class NewsState(
+    val data: NewsBundle? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val loadedAt: Long = 0,
+)
+
 data class UiState(
     val city: City,
     val tab: Tab = Tab.TODAY,
@@ -95,6 +105,7 @@ data class UiState(
     val radar: FeedState<Nowcast> = FeedState(),
     val extras: FeedState<Extras> = FeedState(),
     val pressure: FeedState<PressureForecast> = FeedState(),
+    val news: NewsState = NewsState(),
     val aiBriefing: String? = null,
     val aiBriefingCityId: String? = null,
     val aiBriefingLoading: Boolean = false,
@@ -170,6 +181,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
 
     private val jobs = mutableMapOf<Feed, Job>()
     private var aiBriefingJob: Job? = null
+    private var newsJob: Job? = null
 
     private var locatedAt = 0L
 
@@ -181,6 +193,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             loadTab(force = true)
         }
+        loadNews(force = true)
     }
 
     private fun initialCity(): City = CityPrefs.current(getApplication())
@@ -299,6 +312,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         // 現在地のときは位置も取り直す（市区町村が変われば、その先で読み直す）
         if (_state.value.isHere && hasLocationPermission()) refreshLocation()
         loadTab(force = true)
+        loadNews(force = true)
     }
 
     /** 画面に戻ったとき・表示中の定期確認で、古くなっていれば更新 */
@@ -306,6 +320,28 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         // 現在地は15分ごとに確かめ直す（移動していれば地域が変わる）
         if (_state.value.isHere && hasLocationPermission() && System.currentTimeMillis() - locatedAt >= 15 * 60_000L) refreshLocation()
         loadTab(force = false)
+        loadNews(force = false)
+    }
+
+    fun loadNews(force: Boolean = false) {
+        if (newsJob?.isActive == true) return
+        val cur = _state.value.news
+        if (!force && cur.data != null && System.currentTimeMillis() - cur.loadedAt < NewsRepository.TTL_MS) return
+        _state.update { it.copy(news = it.news.copy(loading = true, error = null)) }
+        newsJob = viewModelScope.launch {
+            try {
+                val bundle = withTimeout(25_000) { NewsRepository.load(force = force) }
+                _state.update { it.copy(news = NewsState(data = bundle, loading = false, error = null, loadedAt = System.currentTimeMillis())) }
+            } catch (e: CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException) {
+                    _state.update { it.copy(news = it.news.copy(loading = false, error = "タイムアウト", loadedAt = System.currentTimeMillis())) }
+                } else throw e
+            } catch (e: UnknownHostException) {
+                _state.update { it.copy(news = it.news.copy(loading = false, error = "ネットワークに接続できません", loadedAt = System.currentTimeMillis())) }
+            } catch (e: Exception) {
+                _state.update { it.copy(news = it.news.copy(loading = false, error = e.message ?: "取得に失敗しました", loadedAt = System.currentTimeMillis())) }
+            }
+        }
     }
 
     private fun needs(f: Feed): Boolean {

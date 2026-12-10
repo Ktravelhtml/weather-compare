@@ -95,6 +95,7 @@ public final class WeatherViewModel {
     public var radar = FeedState<Nowcast>()
     public var extras = FeedState<Extras>()
     public var pressure = FeedState<PressureForecast>()
+    public var news = FeedState<NewsBundle>()
 
     public var aiBriefing: String? = nil
     public var aiBriefingCityId: String? = nil
@@ -111,6 +112,7 @@ public final class WeatherViewModel {
     public var rainNotifyOn: Bool = CityPrefs.isRainNotifyEnabled
 
     private var tasks: [Feed: Task<Void, Never>] = [:]
+    private var newsTask: Task<Void, Never>? = nil
     private var locatedAt: Date? = nil
 
     public init() {
@@ -124,6 +126,7 @@ public final class WeatherViewModel {
         } else {
             loadActiveFeeds(force: true)
         }
+        loadNews(force: true)
     }
 
     public var isHere: Bool { city.id == HERE_ID }
@@ -417,10 +420,12 @@ public final class WeatherViewModel {
             refreshLocation()
         }
         loadActiveFeeds(force: true)
+        loadNews(force: true)
         // 主要フィードの完了を待つ（Pull-to-refresh のインジケータ用）
         for feed in activeFeeds {
             await tasks[feed]?.value
         }
+        await newsTask?.value
     }
 
     public func refreshIfStale() {
@@ -430,6 +435,23 @@ public final class WeatherViewModel {
             }
         }
         loadActiveFeeds(force: false)
+        loadNews(force: false)
+    }
+
+    public func loadNews(force: Bool = false) {
+        if let existing = newsTask, !existing.isCancelled { return }
+        if !force, let loaded = news.loadedAt, news.data != nil,
+           Date().timeIntervalSince(loaded) < NewsRepository.ttlSeconds {
+            return
+        }
+        news.loading = true
+        news.error = nil
+        newsTask = Task {
+            defer { newsTask = nil }
+            let bundle = await NewsRepository.load(force: force)
+            guard !Task.isCancelled else { return }
+            news = FeedState(data: bundle, loading: false, error: nil, loadedAt: Date(), cityId: nil)
+        }
     }
 
     public func shareText() -> String {
