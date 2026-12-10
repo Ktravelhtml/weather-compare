@@ -302,17 +302,21 @@ private final class JMARadarTileOverlay: MKTileOverlay {
             return
         }
 
-        let targetURL: URL
+        let urlString: String
         let cropInfo: (dz: Int, localX: Int, localY: Int)?
         if z <= Self.nativeMaxZ {
-            targetURL = radarFrame.tileURL(z: z, x: x, y: y)
+            urlString = radarFrame.tileURL(z: z, x: x, y: y)
             cropInfo = nil
         } else {
             let dz = z - Self.nativeMaxZ
             let parentX = x >> dz
             let parentY = y >> dz
-            targetURL = radarFrame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
+            urlString = radarFrame.tileURL(z: Self.nativeMaxZ, x: parentX, y: parentY)
             cropInfo = (dz, x - (parentX << dz), y - (parentY << dz))
+        }
+        guard let targetURL = URL(string: urlString) else {
+            box.call(nil, nil)
+            return
         }
 
         if let cached = Self.tileCache.object(forKey: targetURL as NSURL) as Data? {
