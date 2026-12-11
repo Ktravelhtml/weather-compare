@@ -35,8 +35,8 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "4.9.0"
+        versionCode = 18
+        versionName = "4.10.0"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
     }
 
@@ -96,6 +96,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("org.maplibre.gl:android-sdk:11.8.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

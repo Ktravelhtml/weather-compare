@@ -80,6 +80,26 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
+import org.maplibre.geojson.Point
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
@@ -189,11 +209,11 @@ fun RadarTab(n: Nowcast, city: City) {
                     modifier = Modifier.clickable { uri.openUri("https://www.jma.go.jp/bosai/nowc/") },
                 )
                 ListItem(
-                    headlineContent = { Text("地図：地理院タイル（淡色地図）") },
-                    supportingContent = { Text("国土地理院") },
+                    headlineContent = { Text("地図：OpenFreeMap / OpenStreetMap") },
+                    supportingContent = { Text("MapLibre Native ベクトル地図") },
                     trailingContent = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "元のページを開く") },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable { uri.openUri("https://maps.gsi.go.jp/development/ichiran.html") },
+                    modifier = Modifier.clickable { uri.openUri("https://openfreemap.org/") },
                 )
             }
         }
@@ -311,89 +331,191 @@ private val DARK_MAP = ColorFilter.colorMatrix(
 private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoomPreset: (Zoom) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val dark = LocalWx.current.dark
+    val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val frame = n.frames[index.coerceIn(0, n.frames.lastIndex)]
-    val density = LocalDensity.current
+    val styleUrl = if (dark) {
+        "https://tiles.openfreemap.org/styles/dark"
+    } else {
+        "https://tiles.openfreemap.org/styles/liberty"
+    }
 
-    val cityWorldX = remember(city.lon) { TileMath.x(city.lon, 0) }
-    val cityWorldY = remember(city.lat) { TileMath.y(city.lat, 0) }
-    var centerWorldX by remember(city.id) { mutableDoubleStateOf(cityWorldX) }
-    var centerWorldY by remember(city.id) { mutableDoubleStateOf(cityWorldY) }
-    var zoomFloat by remember(city.id) { mutableFloatStateOf(zoomPreset.z.toFloat()) }
+    // MapLibre Native 初期化（APIキー不要・完全無料）
+    remember(ctx) { MapLibre.getInstance(ctx.applicationContext) }
 
-    LaunchedEffect(zoomPreset) {
-        if (abs(zoomFloat - zoomPreset.z) >= 0.9f) {
-            zoomFloat = zoomPreset.z.toFloat()
+    var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleRef by remember { mutableStateOf<Style?>(null) }
+    var currentZoom by remember(city.id) { mutableDoubleStateOf(zoomPreset.z.toDouble()) }
+    var isPanned by remember(city.id) { mutableStateOf(false) }
+
+    val mapView = remember {
+        MapView(ctx).apply {
+            onCreate(null)
         }
     }
 
-    val z = floor(zoomFloat).toInt().coerceIn(5, 13)
-    val scale = 2.0.pow((zoomFloat - z).toDouble()).toFloat()
-    val isPanned = abs(centerWorldX - cityWorldX) > 0.0005 || abs(centerWorldY - cityWorldY) > 0.0005
-
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-            .background(if (dark) Color(0xFF1C2026) else Color(0xFFEFF1F3))
-            .pointerInput(city.id) {
-                val baseTilePx = with(density) { TILE.toPx() }
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    val nextZoom = (zoomFloat + (ln(gestureZoom.toDouble()) / ln(2.0)).toFloat()).coerceIn(5.0f, 13.0f)
-                    val worldPx = baseTilePx * 2.0.pow(nextZoom.toDouble())
-                    centerWorldX = (centerWorldX - pan.x / worldPx).coerceIn(0.05, 0.95)
-                    centerWorldY = (centerWorldY - pan.y / worldPx).coerceIn(0.05, 0.95)
-                    zoomFloat = nextZoom
-                }
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> {}
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        mapView.onStart()
+        mapView.onResume()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+
+    fun applyRadarAndPin(style: Style, f: RadarFrame, zVal: Double, c: City) {
+        val radarSourceId = "jma-nowc-src"
+        val radarLayerId = "jma-nowc-layer"
+        val pinSourceId = "city-pin-src"
+        val pinHaloId = "city-pin-halo"
+        val pinLayerId = "city-pin-layer"
+
+        // 気象庁ナウキャストは偶数ズーム(4/6/8/10)のみ配信のため、表示ズームに応じて最適な偶数ズームを固定指定してスムーズにオーバズーム
+        val nativeZ = when {
+            zVal >= 9.0 -> 10f
+            zVal >= 6.5 -> 8f
+            else -> 6f
+        }
+        val tileUrl = "https://www.jma.go.jp/bosai/jmatile/data/nowc/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png"
+
+        style.removeLayer(radarLayerId)
+        style.removeSource(radarSourceId)
+        val ts = TileSet("2.2.0", tileUrl).apply {
+            minZoom = nativeZ
+            maxZoom = nativeZ
+        }
+        style.addSource(RasterSource(radarSourceId, ts, 256))
+        val radarLayer = RasterLayer(radarLayerId, radarSourceId).withProperties(
+            PropertyFactory.rasterOpacity(0.78f),
+            PropertyFactory.rasterFadeDuration(120f),
+        )
+        style.addLayer(radarLayer)
+
+        // 現在地 / 選択都市ピン
+        val pt = Point.fromLngLat(c.lon, c.lat)
+        val existingPin = style.getSourceAs<GeoJsonSource>(pinSourceId)
+        if (existingPin != null) {
+            existingPin.setGeoJson(pt)
+        } else {
+            style.addSource(GeoJsonSource(pinSourceId, pt))
+        }
+        if (style.getLayer(pinHaloId) == null) {
+            style.addLayer(
+                CircleLayer(pinHaloId, pinSourceId).withProperties(
+                    PropertyFactory.circleRadius(12f),
+                    PropertyFactory.circleColor("#2563EB"),
+                    PropertyFactory.circleOpacity(0.24f),
+                )
+            )
+        }
+        if (style.getLayer(pinLayerId) == null) {
+            style.addLayer(
+                CircleLayer(pinLayerId, pinSourceId).withProperties(
+                    PropertyFactory.circleRadius(6.5f),
+                    PropertyFactory.circleColor("#2563EB"),
+                    PropertyFactory.circleStrokeWidth(2.5f),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                )
+            )
+        }
+    }
+
+    // スタイル切替（ライト/ダーク）
+    LaunchedEffect(mapRef, styleUrl) {
+        val m = mapRef ?: return@LaunchedEffect
+        m.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
+            styleRef = st
+            applyRadarAndPin(st, frame, currentZoom, city)
+        }
+    }
+
+    // フレーム変更・ズーム帯変更・都市変更時にレーダーレイヤー更新
+    val nativeZoomBucket = when {
+        currentZoom >= 9.0 -> 10
+        currentZoom >= 6.5 -> 8
+        else -> 6
+    }
+    LaunchedEffect(styleRef, frame.validtime, nativeZoomBucket, city.id) {
+        val st = styleRef ?: return@LaunchedEffect
+        applyRadarAndPin(st, frame, currentZoom, city)
+    }
+
+    // 都市切替時にカメラ移動
+    LaunchedEffect(mapRef, city.id) {
+        val m = mapRef ?: return@LaunchedEffect
+        isPanned = false
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(city.lat, city.lon))
+                    .zoom(zoomPreset.z.toDouble())
+                    .build()
+            ),
+            450,
+        )
+    }
+
+    // ズームプリセット（広域 / 周辺 / 詳細）ボタン押下時
+    LaunchedEffect(mapRef, zoomPreset) {
+        val m = mapRef ?: return@LaunchedEffect
+        val targetZ = zoomPreset.z.toDouble()
+        if (abs(m.cameraPosition.zoom - targetZ) >= 0.6) {
+            m.animateCamera(CameraUpdateFactory.zoomTo(targetZ), 350)
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .background(if (dark) Color(0xFF0F172A) else Color(0xFFE2E8F0)),
     ) {
-        val baseTilePx = with(density) { TILE.toPx() }
-        val effTilePx = baseTilePx * scale
-        val effTileDp = with(density) { effTilePx.toDp() }
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
-        val nTiles = 1 shl z
-        val left = centerWorldX * nTiles * effTilePx - wPx / 2.0
-        val top = centerWorldY * nTiles * effTilePx - hPx / 2.0
-        val xs = floor(left / effTilePx).toInt()..floor((left + wPx) / effTilePx).toInt()
-        val ys = floor(top / effTilePx).toInt()..floor((top + hPx) / effTilePx).toInt()
-        val tiles = xs.flatMap { x -> ys.map { y -> x to y } }
-
-        // 再生を滑らかにするため、現在表示領域の親偶数ズームタイルを先読み
-        LaunchedEffect(n.fetchedAt, z, xs.first, ys.first) {
-            val gate = Semaphore(6)
-            val nativeZ = when {
-                z >= 10 -> 10
-                z >= 8 -> 8
-                z >= 6 -> 6
-                else -> 4
-            }
-            val dz = (z - nativeZ).coerceAtLeast(0)
-            val parentTiles = tiles.map { (x, y) -> (x shr dz) to (y shr dz) }.distinct()
-            n.frames.sortedBy { abs(n.frames.indexOf(it) - n.nowIndex) }.forEach { f ->
-                parentTiles.forEach { (px, py) ->
-                    launch { gate.withPermit { runCatching { TileCache.get(f.tileUrl(nativeZ, px, py)) } } }
+        AndroidView(
+            factory = {
+                mapView.apply {
+                    getMapAsync { map ->
+                        map.uiSettings.apply {
+                            isCompassEnabled = true
+                            isRotateGesturesEnabled = true
+                            isTiltGesturesEnabled = true
+                            isAttributionEnabled = false
+                            isLogoEnabled = false
+                        }
+                        map.setMinZoomPreference(4.5)
+                        map.setMaxZoomPreference(15.5)
+                        map.cameraPosition = CameraPosition.Builder()
+                            .target(LatLng(city.lat, city.lon))
+                            .zoom(zoomPreset.z.toDouble())
+                            .build()
+                        map.addOnCameraIdleListener {
+                            val pos = map.cameraPosition
+                            currentZoom = pos.zoom
+                            pos.target?.let { t ->
+                                isPanned = abs(t.latitude - city.lat) > 0.02 || abs(t.longitude - city.lon) > 0.02
+                            }
+                        }
+                        mapRef = map
+                        map.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
+                            styleRef = st
+                            applyRadarAndPin(st, frame, zoomPreset.z.toDouble(), city)
+                        }
+                    }
                 }
-            }
-        }
-
-        tiles.forEach { (x, y) ->
-            val off = IntOffset((x * effTilePx - left).roundToInt(), (y * effTilePx - top).roundToInt())
-            key(z, x, y) {
-                val m = Modifier.offset { off }.size(effTileDp)
-                Tile("$GSI/$z/$x/$y.png", m, if (dark) DARK_MAP else null, 1f)
-                JmaRadarTile(frame, z, x, y, m, 0.80f)
-            }
-        }
-
-        // 地点ピン（地図と一緒に動く）
-        val pinX = (cityWorldX * nTiles * effTilePx - left).roundToInt()
-        val pinY = (cityWorldY * nTiles * effTilePx - top).roundToInt()
-        val pinHalf = with(density) { 7.dp.toPx().roundToInt() }
-        Box(
-            Modifier
-                .offset { IntOffset(pinX - pinHalf, pinY - pinHalf) }
-                .size(14.dp)
-                .clip(CircleShape)
-                .background(cs.primary)
-                .border(2.5.dp, Color.White, CircleShape)
+            },
+            modifier = Modifier.fillMaxSize(),
         )
 
         // 時刻バッジ（左上）
@@ -427,20 +549,25 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
         ) {
             if (isPanned) {
                 FilledTonalIconButton(
-                    onClick = { centerWorldX = cityWorldX; centerWorldY = cityWorldY },
+                    onClick = {
+                        mapRef?.animateCamera(
+                            CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toDouble()),
+                            400,
+                        )
+                    },
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(Icons.Filled.MyLocation, "現在地へ戻る", Modifier.size(18.dp))
                 }
             }
             FilledTonalIconButton(
-                onClick = { zoomFloat = (zoomFloat + 1f).coerceAtMost(13f) },
+                onClick = { mapRef?.animateCamera(CameraUpdateFactory.zoomIn(), 250) },
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Filled.Add, "拡大", Modifier.size(18.dp))
             }
             FilledTonalIconButton(
-                onClick = { zoomFloat = (zoomFloat - 1f).coerceAtLeast(5f) },
+                onClick = { mapRef?.animateCamera(CameraUpdateFactory.zoomOut(), 250) },
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Filled.Remove, "縮小", Modifier.size(18.dp))
