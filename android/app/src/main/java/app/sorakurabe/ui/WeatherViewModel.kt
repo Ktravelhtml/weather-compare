@@ -74,6 +74,7 @@ enum class Feed(val staleMs: Long) {
 enum class Tab(val label: String, val feeds: List<Feed>) {
     TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE, Feed.ENV)),
     RADAR("レーダー", listOf(Feed.RADAR, Feed.ENV)),
+    DISASTER("防災", listOf(Feed.EXTRAS, Feed.ENV)),
     NEWS("ニュース", emptyList()),
     AI("ソラAI", emptyList()),
 }
@@ -316,6 +317,10 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTab(tab: Tab) {
         _state.update { it.copy(tab = tab) }
         when (tab) {
+            Tab.DISASTER -> {
+                loadDisaster(force = false)
+                loadTab(force = false)
+            }
             Tab.NEWS -> {
                 loadNews(force = false)
                 loadDisaster(force = false)
@@ -333,6 +338,11 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     /** 手動更新。サイトへのアクセスは PageCache が5分に1回までに抑える */
     fun refresh() {
         when (_state.value.tab) {
+            Tab.DISASTER -> {
+                loadDisaster(force = true)
+                loadTab(force = true)
+                return
+            }
             Tab.NEWS -> {
                 loadNews(force = true)
                 loadDisaster(force = true)

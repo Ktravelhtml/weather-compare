@@ -5,6 +5,7 @@ struct SoraKurabeApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var vm = WeatherViewModel()
     @State private var showCitySheet = false
+    @State private var disasterTabMode: DisasterMapMode = .quake
     @State private var disasterMapMode: DisasterMapMode? = nil
     @AppStorage("onboarding_done_v1") private var onboardingDone = false
     @State private var showOnboarding = false
@@ -28,7 +29,10 @@ struct SoraKurabeApp: App {
                                 vm: vm,
                                 onOpenCityPicker: { showCitySheet = true },
                                 onOpenRadar: { vm.selectTab(.radar) },
-                                onOpenDisasterMap: { mode in disasterMapMode = mode },
+                                onOpenDisasterMap: { mode in
+                                    disasterTabMode = mode
+                                    vm.selectTab(.disaster)
+                                },
                                 onOpenOnboarding: { showOnboarding = true }
                             )
                             .scrollContentBackground(.hidden)
@@ -45,9 +49,16 @@ struct SoraKurabeApp: App {
                         }
                     }
 
+                    Tab(AppTab.disaster.label, systemImage: AppTab.disaster.systemImage, value: AppTab.disaster) {
+                        DisasterTabView(vm: vm, mode: $disasterTabMode)
+                    }
+
                     Tab(AppTab.news.label, systemImage: AppTab.news.systemImage, value: AppTab.news) {
                         NavigationStack {
-                            NewsTabView(vm: vm, onOpenDisasterMap: { mode in disasterMapMode = mode })
+                            NewsTabView(vm: vm, onOpenDisasterMap: { mode in
+                                disasterTabMode = mode
+                                vm.selectTab(.disaster)
+                            })
                         }
                         .scrollContentBackground(.hidden)
                     }

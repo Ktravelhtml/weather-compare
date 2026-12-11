@@ -15,12 +15,58 @@ public enum DisasterMapMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct DisasterTabView: View {
+    @Bindable var vm: WeatherViewModel
+    @Binding var mode: DisasterMapMode
+
+    public init(vm: WeatherViewModel, mode: Binding<DisasterMapMode>) {
+        self.vm = vm
+        self._mode = mode
+    }
+
+    public var body: some View {
+        Group {
+            if let bundle = vm.disaster.data {
+                DisasterMapView(bundle: bundle, initialMode: mode, city: vm.city, showCloseButton: false, externalMode: $mode)
+            } else if vm.disaster.loading {
+                NavigationStack {
+                    ProgressView("気象庁の地震・警報データを読み込み中…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .navigationTitle("防災マップ")
+                        .navigationBarTitleDisplayMode(.inline)
+                }
+            } else {
+                NavigationStack {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.shield")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("地震・警報データを取得できませんでした")
+                            .font(.headline)
+                        Button("再試行") { vm.loadDisaster(force: true) }
+                            .liquidGlassButton(prominent: true)
+                    }
+                    .navigationTitle("防災マップ")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+            }
+        }
+        .onAppear {
+            if vm.disaster.data == nil {
+                vm.loadDisaster(force: false)
+            }
+        }
+    }
+}
+
 public struct DisasterMapView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     let bundle: DisasterBundle
     let city: City
+    let showCloseButton: Bool
+    var externalMode: Binding<DisasterMapMode>?
     @State private var mode: DisasterMapMode
     @State private var polygons: [JmaRegionPoly] = []
     @State private var polyLoading = true
@@ -30,9 +76,17 @@ public struct DisasterMapView: View {
     @State private var selectedClass10: String? = nil
     @State private var cameraPosition: MapCameraPosition
 
-    public init(bundle: DisasterBundle, initialMode: DisasterMapMode, city: City) {
+    public init(
+        bundle: DisasterBundle,
+        initialMode: DisasterMapMode,
+        city: City,
+        showCloseButton: Bool = true,
+        externalMode: Binding<DisasterMapMode>? = nil
+    ) {
         self.bundle = bundle
         self.city = city
+        self.showCloseButton = showCloseButton
+        self.externalMode = externalMode
         self._mode = State(initialValue: initialMode)
         let firstQuake = bundle.quakes.first { $0.lat != nil && $0.lon != nil }
         self._selectedQuakeID = State(initialValue: firstQuake?.id ?? bundle.quakes.first?.id)
@@ -272,8 +326,10 @@ public struct DisasterMapView: View {
             .navigationTitle(isQuake ? "地震情報マップ" : "気象警報・注意報マップ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("閉じる") { dismiss() }
+                if showCloseButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("閉じる") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(isQuake ? "Yahoo! ↗" : "気象庁 ↗") {
@@ -298,6 +354,7 @@ public struct DisasterMapView: View {
                 }
             }
             .onChange(of: mode) { _, newMode in
+                externalMode?.wrappedValue = newMode
                 if newMode == .quake, let q = selectedQuake, let lat = q.lat, let lon = q.lon {
                     withAnimation(.easeInOut(duration: 0.45)) {
                         cameraPosition = .region(MKCoordinateRegion(

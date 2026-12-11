@@ -31,10 +31,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Newspaper
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LocationOn
@@ -157,6 +159,7 @@ fun App(vm: WeatherViewModel) {
     val st by vm.state.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
     var article by remember { mutableStateOf<NewsItem?>(null) }
+    var disasterTabMode by remember { mutableStateOf(DisasterMapMode.QUAKE) }
     var disasterMapMode by remember { mutableStateOf<DisasterMapMode?>(null) }
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val snackbar = remember { SnackbarHostState() }
@@ -281,6 +284,7 @@ fun App(vm: WeatherViewModel) {
         UpdateBanner(update)
         PullToRefreshBox(
             isRefreshing = st.anyLoading && (when (st.tab) {
+                Tab.DISASTER -> st.disaster.data != null
                 Tab.NEWS -> st.news.data != null
                 Tab.AI -> st.aiBriefing != null
                 else -> st.primary?.data != null
@@ -289,10 +293,19 @@ fun App(vm: WeatherViewModel) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             when (st.tab) {
+                Tab.DISASTER -> DisasterTab(
+                    st = st,
+                    mode = disasterTabMode,
+                    onModeChange = { disasterTabMode = it },
+                    onRetry = { vm.loadDisaster(force = true) },
+                )
                 Tab.NEWS -> NewsTab(
                     st = st,
                     onOpenArticle = { article = it },
-                    onOpenDisasterMap = { disasterMapMode = it },
+                    onOpenDisasterMap = { mode ->
+                        disasterTabMode = mode
+                        vm.selectTab(Tab.DISASTER)
+                    },
                     onRetry = { vm.loadNews(force = true); vm.loadDisaster(force = true) },
                 )
                 Tab.AI -> SoraAITab(
@@ -314,7 +327,10 @@ fun App(vm: WeatherViewModel) {
                             onRetry = vm::refresh,
                             onSeg = vm::selectSeg,
                             onOpenRadar = { vm.selectTab(Tab.RADAR) },
-                            onOpenDisaster = { mode -> disasterMapMode = mode },
+                            onOpenDisaster = { mode ->
+                                disasterTabMode = mode
+                                vm.selectTab(Tab.DISASTER)
+                            },
                         )
                         else -> RadarTab(st.radar.data!!, st.city, st.env.data?.radarLayers)
                     }
@@ -382,11 +398,16 @@ private fun shareWeather(ctx: android.content.Context, st: UiState) {
 private fun Tab.icon(selected: Boolean) = when (this) {
     Tab.TODAY -> if (selected) Icons.Filled.WbSunny else Icons.Outlined.WbSunny
     Tab.RADAR -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
+    Tab.DISASTER -> if (selected) Icons.Filled.Shield else Icons.Outlined.Shield
     Tab.NEWS -> if (selected) Icons.Filled.Newspaper else Icons.Outlined.Newspaper
     Tab.AI -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
 }
 
 private fun subtitle(st: UiState): String {
+    if (st.tab == Tab.DISASTER) {
+        val fetched = st.disaster.data?.fetchedAt ?: return if (st.disaster.loading) "読み込み中…" else "気象庁 地震・警報マップ"
+        return "気象庁 防災情報 · ${Instant.ofEpochMilli(fetched).atZone(JST).format(HHMM)} 更新"
+    }
     if (st.tab == Tab.AI) {
         return "ソラAI · ${st.city.name}の3社比較アドバイス"
     }

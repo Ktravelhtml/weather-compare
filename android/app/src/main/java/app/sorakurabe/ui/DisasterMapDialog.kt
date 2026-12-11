@@ -118,6 +118,42 @@ private fun eqIntensityTextColor(raw: String): Color = when (DisasterRepository.
 }
 
 @Composable
+fun DisasterTab(
+    st: UiState,
+    mode: DisasterMapMode,
+    onModeChange: (DisasterMapMode) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val dis = st.disaster
+    when {
+        dis.data == null && dis.loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+        dis.data == null -> {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("地震・警報データを取得できませんでした", style = MaterialTheme.typography.titleMedium)
+                dis.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = onRetry) { Text("再試行") }
+            }
+        }
+        else -> {
+            DisasterMapBody(
+                bundle = dis.data,
+                mode = mode,
+                onModeChange = onModeChange,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
 fun DisasterMapDialog(
     bundle: DisasterBundle,
     initialMode: DisasterMapMode,
@@ -125,6 +161,74 @@ fun DisasterMapDialog(
 ) {
     val uri = LocalUriHandler.current
     var mode by remember { mutableStateOf(initialMode) }
+    val isQuake = mode == DisasterMapMode.QUAKE
+    val bgContainer = if (isQuake) Color(0xFF0B1220) else MaterialTheme.colorScheme.surface
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Scaffold(
+            containerColor = bgContainer,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = if (isQuake) Color(0xFF0F172A) else Color(0xFF0B5AA2),
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White,
+                    ),
+                    title = {
+                        Text(
+                            if (isQuake) "地震情報マップ" else "気象警報・注意報マップ",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "閉じる")
+                        }
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = {
+                                uri.openUri(
+                                    if (isQuake) DisasterRepository.YAHOO_QUAKE_URL
+                                    else DisasterRepository.JMA_WARN_MAP_URL
+                                )
+                            }
+                        ) {
+                            Text(
+                                if (isQuake) "Yahoo! ↗" else "気象庁 ↗",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                )
+            },
+        ) { pad ->
+            DisasterMapBody(
+                bundle = bundle,
+                mode = mode,
+                onModeChange = { mode = it },
+                modifier = Modifier.padding(pad).fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisasterMapBody(
+    bundle: DisasterBundle,
+    mode: DisasterMapMode,
+    onModeChange: (DisasterMapMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var polygons by remember { mutableStateOf<List<JmaRegionPoly>>(emptyList()) }
     var polyLoading by remember { mutableStateOf(true) }
 
@@ -177,71 +281,23 @@ fun DisasterMapDialog(
     val onBg = if (isQuake) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurface
     val subOnBg = if (isQuake) Color(0xFF94A3B8) else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Scaffold(
-            containerColor = bgContainer,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (isQuake) Color(0xFF0F172A) else Color(0xFF0B5AA2),
-                        titleContentColor = Color.White,
-                        navigationIconContentColor = Color.White,
-                        actionIconContentColor = Color.White,
-                    ),
-                    title = {
-                        Text(
-                            if (isQuake) "地震情報マップ" else "気象警報・注意報マップ",
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "閉じる")
-                        }
-                    },
-                    actions = {
-                        TextButton(
-                            onClick = {
-                                uri.openUri(
-                                    if (isQuake) DisasterRepository.YAHOO_QUAKE_URL
-                                    else DisasterRepository.JMA_WARN_MAP_URL
-                                )
-                            }
-                        ) {
-                            Text(
-                                if (isQuake) "Yahoo! ↗" else "気象庁 ↗",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                softWrap = false,
-                                maxLines = 1,
-                            )
-                        }
-                    },
-                )
-            },
-        ) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize()) {
-                // モード切替
-                SingleChoiceSegmentedButtonRow(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+    Column(modifier.background(bgContainer)) {
+        // モード切替
+        SingleChoiceSegmentedButtonRow(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            DisasterMapMode.entries.forEachIndexed { idx, m ->
+                SegmentedButton(
+                    selected = mode == m,
+                    onClick = { onModeChange(m) },
+                    shape = SegmentedButtonDefaults.itemShape(idx, DisasterMapMode.entries.size),
                 ) {
-                    DisasterMapMode.entries.forEachIndexed { idx, m ->
-                        SegmentedButton(
-                            selected = mode == m,
-                            onClick = { mode = m },
-                            shape = SegmentedButtonDefaults.itemShape(idx, DisasterMapMode.entries.size),
-                        ) {
-                            Text(m.label, maxLines = 1, softWrap = false)
-                        }
-                    }
+                    Text(m.label, maxLines = 1, softWrap = false)
                 }
+            }
+        }
 
                 // ===== 気象庁公式 class10s ポリゴン地図 =====
                 Box(
@@ -521,7 +577,6 @@ fun DisasterMapDialog(
                 }
             }
         }
-    }
 }
 
 @Composable

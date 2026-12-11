@@ -23,6 +23,7 @@ public enum Feed: CaseIterable, Hashable, Sendable {
 public enum AppTab: String, CaseIterable, Identifiable, Hashable {
     case today
     case radar
+    case disaster
     case news
     case ai
 
@@ -32,6 +33,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return "天気"
         case .radar: return "レーダー"
+        case .disaster: return "防災"
         case .news: return "ニュース"
         case .ai: return "ソラAI"
         }
@@ -41,6 +43,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return "cloud.sun.fill"
         case .radar: return "dot.radiowaves.left.and.right"
+        case .disaster: return "exclamationmark.shield.fill"
         case .news: return "newspaper.fill"
         case .ai: return "sparkles"
         }
@@ -50,6 +53,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .today: return [.overview, .hourly, .extras, .pressure, .env]
         case .radar: return [.radar, .env]
+        case .disaster: return [.extras, .env]
         case .news: return []
         case .ai: return []
         }
@@ -154,6 +158,7 @@ public final class WeatherViewModel {
     }
 
     public var anyLoading: Bool {
+        if tab == .disaster && disaster.loading { return true }
         if tab == .news && (news.loading || disaster.loading) { return true }
         if tab == .ai && aiBriefingLoading { return true }
         return activeFeeds.contains { feed in
@@ -187,10 +192,11 @@ public final class WeatherViewModel {
         switch tab {
         case .today: fetchedAt = overview.data?.fetchedAt ?? hourly.data?.fetchedAt
         case .radar: fetchedAt = radar.data?.fetchedAt
+        case .disaster: fetchedAt = disaster.data?.fetchedAt
         case .news: fetchedAt = news.data?.fetchedAt
         case .ai: return "\(city.name)のAI分析"
         }
-        guard let fetchedAt else { return tab == .news ? "気象ニュース・防災" : "3サイト比較" }
+        guard let fetchedAt else { return tab == .disaster ? "気象庁 防災情報" : (tab == .news ? "気象ニュース・防災" : "3サイト比較") }
         let t = SimpleDateTime(from: fetchedAt).hhmm
         return "\(t) 更新"
     }
@@ -330,6 +336,9 @@ public final class WeatherViewModel {
     public func selectTab(_ newTab: AppTab) {
         tab = newTab
         switch newTab {
+        case .disaster:
+            loadDisaster(force: false)
+            loadActiveFeeds(force: false)
         case .news:
             loadNews(force: false)
             loadDisaster(force: false)
@@ -442,6 +451,11 @@ public final class WeatherViewModel {
     }
 
     public func refresh() async {
+        if tab == .disaster {
+            loadDisaster(force: true)
+            await disasterTask?.value
+            return
+        }
         if tab == .news {
             loadNews(force: true)
             loadDisaster(force: true)
