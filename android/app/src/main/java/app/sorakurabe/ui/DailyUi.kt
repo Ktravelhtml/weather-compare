@@ -119,7 +119,7 @@ fun UmbrellaCard(results: Map<Source, SourceResult<Hourly>>) {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         SourceMark(s, 7.dp); Spacer(Modifier.width(4.dp))
-                        Text(s.short, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Text(s.label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     Text(
                         when (v?.level) { UmbrellaLevel.NEED -> "必要"; UmbrellaLevel.FOLD -> "折りたたみ"; UmbrellaLevel.NONE -> "不要"; null -> "—" },
@@ -235,10 +235,10 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
             Source.entries.forEach { s ->
                 val r = res[s]
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.width(62.dp)) {
+                    Column(Modifier.width(104.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SourceMark(s, 8.dp); Spacer(Modifier.width(4.dp))
-                            Text(s.short, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text(s.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                         Text(
                             if (s == Source.WEATHERNEWS && official != null) "公式" else "計算",

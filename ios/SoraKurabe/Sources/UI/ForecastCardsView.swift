@@ -126,22 +126,28 @@ public struct NowcastMiniBarChart: View {
                     let mmh = pt.mmh ?? 0
                     let ratio = min(1.0, mmh / maxVal)
                     let levelColor = RainLevel.of(mmh).map { SoraColors.rainLevel($0) } ?? Color.secondary.opacity(0.18)
-                    VStack(spacing: 3) {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(levelColor)
-                            .frame(height: max(4, CGFloat(ratio) * 64))
-                        if idx % 3 == 0 {
-                            Text(idx == 0 ? "今" : pt.time.hhmm)
-                                .font(.system(size: 9).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(" ").font(.system(size: 9))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(levelColor)
+                        .frame(height: max(4, CGFloat(ratio) * 64))
+                        .frame(maxWidth: .infinity)
                 }
             }
-            .frame(height: 82, alignment: .bottom)
+            .frame(height: 66, alignment: .bottom)
+
+            // 15分ごとの時刻ラベル（横幅に余裕を持って折り返し・切れを防止）
+            HStack(spacing: 0) {
+                ForEach(Array(futureSlice.enumerated()), id: \.offset) { idx, pt in
+                    if idx % 3 == 0 {
+                        let isLast = idx >= futureSlice.count - 2
+                        Text(idx == 0 ? "今" : pt.time.hhmm)
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: idx == 0 ? .leading : (isLast ? .trailing : .center))
+                    }
+                }
+            }
         }
     }
 }
@@ -548,8 +554,9 @@ private struct DaysSegmentView: View {
                         let cur = bundle.results[s]?.value?.current
                         HStack(spacing: 8) {
                             SourceDot(source: s, size: 7)
-                            Text(s.shortLabel)
+                            Text(s.label)
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                                 .frame(width: 42, alignment: .leading)
                             if let cur, cur.temp != nil || cur.humidity != nil {
                                 Text(obsText(cur))

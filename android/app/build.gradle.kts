@@ -35,8 +35,8 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 21
-        versionName = "5.1.0"
+        versionCode = 22
+        versionName = "5.2.0"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
     }
 

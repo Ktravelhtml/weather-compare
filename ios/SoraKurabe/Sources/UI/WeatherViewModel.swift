@@ -134,7 +134,12 @@ public final class WeatherViewModel {
     public init() {
         self.city = CityPrefs.currentCity()
         self.places = CityPrefs.savedCities()
-        if CityPrefs.selectedCityID() == HERE_ID && LocationService.shared.hasPermission {
+        let savedId = CityPrefs.selectedCityID()
+        if savedId == nil {
+            // 初回起動はデフォルトで現在地の位置情報を要求して天気を表示
+            loadActiveFeeds(force: true)
+            useLocation()
+        } else if savedId == HERE_ID && LocationService.shared.hasPermission {
             if city.id == HERE_ID {
                 loadActiveFeeds(force: true)
             }

@@ -39,9 +39,11 @@ public struct UmbrellaCard: View {
                         if let v = verdicts[s] {
                             HStack(spacing: 8) {
                                 SourceDot(source: s, size: 8)
-                                Text(s.shortLabel)
+                                Text(s.label)
                                     .font(.caption.weight(.semibold))
-                                    .frame(width: 44, alignment: .leading)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(width: 98, alignment: .leading)
                                 Text(v.level.label)
                                     .font(.subheadline.weight(.medium))
                                 Spacer()
@@ -162,9 +164,11 @@ public struct LaundryCard: View {
                         if let res = dryResults[s] {
                             HStack(spacing: 8) {
                                 SourceDot(source: s, size: 8)
-                                Text(s.shortLabel)
+                                Text(s.label)
                                     .font(.caption.weight(.semibold))
-                                    .frame(width: 44, alignment: .leading)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(width: 98, alignment: .leading)
                                 Text(resultText(res))
                                     .font(.subheadline)
                                 Spacer()

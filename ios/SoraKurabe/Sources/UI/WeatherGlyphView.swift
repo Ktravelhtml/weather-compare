@@ -95,16 +95,17 @@ public struct WeatherGlyphView: View {
     // MARK: - Tile Colors (Android WeatherIcon.kt と同一配色)
 
     private func tileColor(for wx: Wx) -> Color {
+        let dark = scheme == .dark
         switch wx {
-        case .sun: return Color(red: 1.0, green: 0x8A / 255.0, blue: 0.0)
+        case .sun: return dark ? Color(red: 1.0, green: 0.60, blue: 0.05) : Color(red: 1.0, green: 0x8A / 255.0, blue: 0.0)
         case .hot: return Color(red: 0xE5 / 255.0, green: 0x31 / 255.0, blue: 0x25 / 255.0)
-        case .cloud: return Color(red: 0x9A / 255.0, green: 0xA1 / 255.0, blue: 0xAB / 255.0)
-        case .fog: return Color(red: 0xAE / 255.0, green: 0xB6 / 255.0, blue: 0xC0 / 255.0)
+        case .cloud: return dark ? Color(red: 0x5B / 255.0, green: 0x67 / 255.0, blue: 0x7A / 255.0) : Color(red: 0x92 / 255.0, green: 0x9B / 255.0, blue: 0xA8 / 255.0)
+        case .fog: return dark ? Color(red: 0x64 / 255.0, green: 0x74 / 255.0, blue: 0x8B / 255.0) : Color(red: 0xA4 / 255.0, green: 0xAE / 255.0, blue: 0xBA / 255.0)
         case .lightRain: return Color(red: 0x4A / 255.0, green: 0xA3 / 255.0, blue: 1.0)
         case .rain: return Color(red: 0x1E / 255.0, green: 0x88 / 255.0, blue: 0xF0 / 255.0)
         case .heavyRain: return Color(red: 0x1B / 255.0, green: 0x4E / 255.0, blue: 0x9E / 255.0)
         case .sleet: return Color(red: 0x5E / 255.0, green: 0x8F / 255.0, blue: 0xD6 / 255.0)
-        case .snow: return Color(red: 0x86 / 255.0, green: 0xBD / 255.0, blue: 0xF2 / 255.0)
+        case .snow: return dark ? Color(red: 0x5B / 255.0, green: 0x9B / 255.0, blue: 0xD5 / 255.0) : Color(red: 0x7A / 255.0, green: 0xB5 / 255.0, blue: 0xEE / 255.0)
         case .heavySnow: return Color(red: 0x4A / 255.0, green: 0x7F / 255.0, blue: 0xC2 / 255.0)
         case .thunder: return Color(red: 0x55 / 255.0, green: 0x45 / 255.0, blue: 0x9A / 255.0)
         }

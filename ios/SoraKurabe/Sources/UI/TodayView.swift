@@ -255,9 +255,11 @@ private struct NowHeroCard: View {
                             VStack(spacing: 3) {
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 6)
-                                    Text(s.shortLabel)
+                                    Text(s.label)
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 WeatherGlyphView(text: d.weather, size: 20)
                                 Text("\(d.high.map { "\($0)°" } ?? "—") / \(d.low.map { "\($0)°" } ?? "—")")

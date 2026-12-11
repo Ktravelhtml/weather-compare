@@ -417,8 +417,10 @@ public struct HourlyComparisonChartCardView: View {
                             if let t = nearestTemp(source: s, to: sel) {
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 7)
-                                    Text("\(s.shortLabel) \(formatTemp1(t))°")
-                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                    Text("\(s.label) \(formatTemp1(t))°")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                             }
                         }
@@ -433,7 +435,7 @@ public struct HourlyComparisonChartCardView: View {
                         )
                         .interpolationMethod(.catmullRom)
                         .lineStyle(StrokeStyle(lineWidth: 2.4))
-                        .foregroundStyle(by: .value("サイト", p.source.shortLabel))
+                        .foregroundStyle(by: .value("サイト", p.source.label))
                     }
                     if let sel = selectedHour {
                         RuleMark(x: .value("選択", sel))
@@ -442,9 +444,9 @@ public struct HourlyComparisonChartCardView: View {
                     }
                 }
                 .chartForegroundStyleScale([
-                    WeatherSource.weathernews.shortLabel: Color(red: 0.16, green: 0.56, blue: 0.96),
-                    WeatherSource.yahoo.shortLabel: Color(red: 0.95, green: 0.28, blue: 0.28),
-                    WeatherSource.tenki.shortLabel: Color(red: 0.95, green: 0.60, blue: 0.05)
+                    WeatherSource.weathernews.label: Color(red: 0.16, green: 0.56, blue: 0.96),
+                    WeatherSource.yahoo.label: Color(red: 0.95, green: 0.28, blue: 0.28),
+                    WeatherSource.tenki.label: Color(red: 0.95, green: 0.60, blue: 0.05)
                 ])
                 .chartYScale(domain: minT...maxT)
                 .chartXAxis {

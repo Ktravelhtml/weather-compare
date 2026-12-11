@@ -175,6 +175,17 @@ fun App(vm: WeatherViewModel) {
     val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.useLocation() else vm.showLocError("位置情報の利用が許可されませんでした")
     }
+    // 初回起動時はデフォルトで位置情報を求めて現在地の天気を表示
+    LaunchedEffect(Unit) {
+        if (!uiPrefs.getBoolean("default_loc_requested_v1", false)) {
+            uiPrefs.edit().putBoolean("default_loc_requested_v1", true).apply()
+            if (vm.hasLocationPermission()) {
+                vm.useLocation()
+            } else {
+                askLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+        }
+    }
     LaunchedEffect(st.locError) {
         st.locError?.let { snackbar.showSnackbar(it); vm.clearLocError() }
     }
