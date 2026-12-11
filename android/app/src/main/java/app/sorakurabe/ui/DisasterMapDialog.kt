@@ -577,7 +577,6 @@ private fun DisasterMapBody(
                 }
             }
         }
-}
 
 @Composable
 private fun EqSelectedSummaryCard(q: QuakeItem, detail: QuakeDetail?, loading: Boolean) {
