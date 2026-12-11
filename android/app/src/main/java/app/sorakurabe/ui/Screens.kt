@@ -316,7 +316,7 @@ fun App(vm: WeatherViewModel) {
                             onOpenRadar = { vm.selectTab(Tab.RADAR) },
                             onOpenDisaster = { mode -> disasterMapMode = mode },
                         )
-                        else -> RadarTab(st.radar.data!!, st.city)
+                        else -> RadarTab(st.radar.data!!, st.city, st.env.data?.radarLayers)
                     }
                 }
             }
@@ -653,6 +653,14 @@ private fun TodayTab(
         }
         st.pressure.data?.let { p ->
             item { PressureChartCard(p) }
+        }
+        st.env.data?.let { env ->
+            val curObs = ok[Source.TENKI]?.current?.takeIf { it.temp != null } ?: ok[Source.WEATHERNEWS]?.current
+            val nowWx = ok[Source.WEATHERNEWS]?.current?.weather ?: ok[Source.TENKI]?.current?.weather
+            env.air?.let { air ->
+                item { AirAndSkyDashboardCard(air, curObs?.temp, curObs?.humidity, nowWx) }
+            }
+            item { WeatherChartAndTyphoonCard(env) }
         }
         item {
             val cur = ok[Source.TENKI]?.current?.takeIf { it.temp != null } ?: ok[Source.WEATHERNEWS]?.current

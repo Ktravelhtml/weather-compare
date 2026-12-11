@@ -101,6 +101,22 @@ public struct TodayView: View {
                     PressureChartCardView(forecast: press)
                 }
 
+                // 大気質・黄砂・乾燥・星空・月齢 ＋ 天気図＆台風情報
+                if let env = vm.env.data {
+                    if let air = env.air {
+                        let curObs = vm.overview.data?.results[.tenki]?.value?.current?.temp != nil
+                            ? vm.overview.data?.results[.tenki]?.value?.current
+                            : vm.overview.data?.results[.weathernews]?.value?.current
+                        AirAndSkyDashboardView(
+                            air: air,
+                            tempC: curObs?.temp,
+                            humidityPct: curObs?.humidity ?? currentHumidity(),
+                            weatherText: vm.primaryWeatherText
+                        )
+                    }
+                    WeatherChartAndTyphoonView(env: env)
+                }
+
                 // 詳細気象メトリクスグリッド（湿度・露点・風・気圧・UV・体感・日の出入）
                 WeatherMetricsGridView(vm: vm)
 

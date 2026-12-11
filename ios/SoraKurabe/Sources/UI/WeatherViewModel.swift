@@ -9,6 +9,7 @@ public enum Feed: CaseIterable, Hashable, Sendable {
     case radar
     case extras
     case pressure
+    case env
 
     public var staleSeconds: TimeInterval {
         switch self {
@@ -47,8 +48,8 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
 
     public var baseFeeds: [Feed] {
         switch self {
-        case .today: return [.overview, .hourly, .extras, .pressure]
-        case .radar: return [.radar]
+        case .today: return [.overview, .hourly, .extras, .pressure, .env]
+        case .radar: return [.radar, .env]
         case .news: return []
         case .ai: return []
         }
@@ -103,6 +104,7 @@ public final class WeatherViewModel {
     public var radar = FeedState<Nowcast>()
     public var extras = FeedState<Extras>()
     public var pressure = FeedState<PressureForecast>()
+    public var env = FeedState<EnvironmentBundle>()
     public var news = FeedState<NewsBundle>()
     public var disaster = FeedState<DisasterBundle>()
 
@@ -162,6 +164,7 @@ public final class WeatherViewModel {
             case .radar: return radar.loading
             case .extras: return extras.loading
             case .pressure: return pressure.loading
+            case .env: return env.loading
             }
         }
     }
@@ -537,6 +540,7 @@ public final class WeatherViewModel {
         case .radar: (cid, loadedAt) = (radar.cityId, radar.loadedAt)
         case .extras: (cid, loadedAt) = (extras.cityId, extras.loadedAt)
         case .pressure: (cid, loadedAt) = (pressure.cityId, pressure.loadedAt)
+        case .env: (cid, loadedAt) = (env.cityId, env.loadedAt)
         }
         if cid != city.id { return true }
         guard let loadedAt else { return true }
@@ -605,6 +609,11 @@ public final class WeatherViewModel {
                     pressure.error = WeatherRepository.friendlyError(error)
                     pressure.loadedAt = Date()
                 }
+
+            case .env:
+                let b = await EnvironmentRepository.load(city: targetCity)
+                guard !Task.isCancelled, city.id == targetCity.id else { return }
+                env = FeedState(data: b, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
             }
         }
     }
@@ -617,6 +626,7 @@ public final class WeatherViewModel {
         case .radar: radar.loading = flag; if flag { radar.error = nil }
         case .extras: extras.loading = flag; if flag { extras.error = nil }
         case .pressure: pressure.loading = flag; if flag { pressure.error = nil }
+        case .env: env.loading = flag; if flag { env.error = nil }
         }
     }
 }

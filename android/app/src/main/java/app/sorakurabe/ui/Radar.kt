@@ -20,6 +20,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import app.sorakurabe.data.RadarLayerMeta
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -145,14 +149,25 @@ private fun rainName(mmh: Double) = when {
     else -> "猛烈な雨"
 }
 
+private enum class RadarLayer(val label: String, val badge: String) {
+    RAIN("雨雲", "高解像度降水ナウキャスト"),
+    LIGHTNING("雷", "気象庁 雷ナウキャスト"),
+    HIMAWARI("ひまわり", "気象衛星ひまわり 赤外雲画像"),
+    LAND("土砂キキクル", "気象庁 土砂災害危険度分布"),
+    INUND("浸水キキクル", "気象庁 浸水害危険度分布"),
+}
+
 @Composable
-fun RadarTab(n: Nowcast, city: City) {
+fun RadarTab(n: Nowcast, city: City, layers: RadarLayerMeta? = null) {
     var index by rememberSaveable(n.fetchedAt) { mutableIntStateOf(n.nowIndex) }
     var playing by remember { mutableStateOf(false) }
     var zoom by rememberSaveable { mutableStateOf(Zoom.REGION) }
+    var layerName by rememberSaveable { mutableStateOf(RadarLayer.RAIN.name) }
+    val layer = RadarLayer.valueOf(layerName)
     val uri = LocalUriHandler.current
 
-    LaunchedEffect(playing) {
+    LaunchedEffect(playing, layer) {
+        if (layer != RadarLayer.RAIN) { playing = false; return@LaunchedEffect }
         while (playing) {
             delay(550)
             index = if (index >= n.frames.lastIndex) 0 else index + 1
@@ -167,18 +182,44 @@ fun RadarTab(n: Nowcast, city: City) {
     ) {
         item { NowcastSummary(n) }
         item {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RadarLayer.entries.forEach { l ->
+                    FilterChip(
+                        selected = layer == l,
+                        onClick = {
+                            layerName = l.name
+                            if (l == RadarLayer.HIMAWARI) zoom = Zoom.WIDE
+                        },
+                        label = { Text(l.label, softWrap = false, maxLines = 1) },
+                    )
+                }
+            }
+        }
+        item {
             ElevatedCard {
-                RadarMap(n, index, city, zoom) { nextZoom -> zoom = nextZoom }
-                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalIconButton(onClick = { playing = !playing }) {
-                        Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "停止" else "再生")
+                RadarMap(n, index, city, zoom, layer, layers) { nextZoom -> zoom = nextZoom }
+                if (layer == RadarLayer.RAIN) {
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalIconButton(onClick = { playing = !playing }) {
+                            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "停止" else "再生")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Slider(
+                            value = index.toFloat(),
+                            onValueChange = { playing = false; index = it.roundToInt() },
+                            valueRange = 0f..n.frames.lastIndex.toFloat(),
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Slider(
-                        value = index.toFloat(),
-                        onValueChange = { playing = false; index = it.roundToInt() },
-                        valueRange = 0f..n.frames.lastIndex.toFloat(),
-                        modifier = Modifier.weight(1f),
+                } else {
+                    Text(
+                        layer.badge + "（最新実況）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 4.dp)) {
@@ -329,7 +370,15 @@ private val DARK_MAP = ColorFilter.colorMatrix(
 )
 
 @Composable
-private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoomPreset: (Zoom) -> Unit) {
+private fun RadarMap(
+    n: Nowcast,
+    index: Int,
+    city: City,
+    zoomPreset: Zoom,
+    layer: RadarLayer,
+    layerMeta: RadarLayerMeta?,
+    onZoomPreset: (Zoom) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val dark = LocalWx.current.dark
     val ctx = LocalContext.current
@@ -392,33 +441,43 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
         }
     }
 
-    fun applyRadarAndPin(style: Style, f: RadarFrame, zVal: Double, c: City) {
+    fun applyRadarAndPin(style: Style, f: RadarFrame, zVal: Double, c: City, activeLayer: RadarLayer, meta: RadarLayerMeta?) {
         val radarSourceId = "jma-nowc-src"
         val radarLayerId = "jma-nowc-layer"
         val pinSourceId = "city-pin-src"
         val pinHaloId = "city-pin-halo"
         val pinLayerId = "city-pin-layer"
 
-        // 気象庁ナウキャストは偶数ズーム(4/6/8/10)のみ配信のため、表示ズームに応じて最適な偶数ズームを固定指定してスムーズにオーバズーム
-        val nativeZ = when {
-            zVal >= 9.0 -> 10f
-            zVal >= 6.5 -> 8f
-            else -> 6f
+        val (tileUrl, minZ, maxZ, opacity) = when (activeLayer) {
+            RadarLayer.RAIN -> {
+                val nz = when {
+                    zVal >= 9.0 -> 10f
+                    zVal >= 6.5 -> 8f
+                    else -> 6f
+                }
+                listOf("https://www.jma.go.jp/bosai/jmatile/data/nowc/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png", nz, nz, 0.78f)
+            }
+            RadarLayer.LIGHTNING -> listOf(meta?.lightningTileUrl, 6f, 6f, 0.85f)
+            RadarLayer.HIMAWARI -> listOf(meta?.himawariTileUrl, 5f, 5f, 0.72f)
+            RadarLayer.LAND -> listOf(meta?.landRiskTileUrl, 6f, 6f, 0.82f)
+            RadarLayer.INUND -> listOf(meta?.inundRiskTileUrl, 6f, 6f, 0.82f)
         }
-        val tileUrl = "https://www.jma.go.jp/bosai/jmatile/data/nowc/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png"
 
         style.removeLayer(radarLayerId)
         style.removeSource(radarSourceId)
-        val ts = TileSet("2.2.0", tileUrl).apply {
-            minZoom = nativeZ
-            maxZoom = nativeZ
+        val urlStr = tileUrl as? String
+        if (urlStr != null) {
+            val ts = TileSet("2.2.0", urlStr).apply {
+                minZoom = minZ as Float
+                maxZoom = maxZ as Float
+            }
+            style.addSource(RasterSource(radarSourceId, ts, 256))
+            val radarLayer = RasterLayer(radarLayerId, radarSourceId).withProperties(
+                PropertyFactory.rasterOpacity(opacity as Float),
+                PropertyFactory.rasterFadeDuration(120f),
+            )
+            style.addLayer(radarLayer)
         }
-        style.addSource(RasterSource(radarSourceId, ts, 256))
-        val radarLayer = RasterLayer(radarLayerId, radarSourceId).withProperties(
-            PropertyFactory.rasterOpacity(0.78f),
-            PropertyFactory.rasterFadeDuration(120f),
-        )
-        style.addLayer(radarLayer)
 
         // 現在地 / 選択都市ピン
         val pt = Point.fromLngLat(c.lon, c.lat)
@@ -457,24 +516,24 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
         lastRadarKey = null
         m.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
             styleRef = st
-            val key = "${frame.validtime}_${if (currentZoom >= 9.0) 10 else if (currentZoom >= 6.5) 8 else 6}_${city.id}"
+            val key = "${layer.name}_${frame.validtime}_${if (currentZoom >= 9.0) 10 else if (currentZoom >= 6.5) 8 else 6}_${city.id}_${layerMeta?.hashCode()}"
             lastRadarKey = key
-            applyRadarAndPin(st, frame, currentZoom, city)
+            applyRadarAndPin(st, frame, currentZoom, city, layer, layerMeta)
         }
     }
 
-    // フレーム変更・ズーム帯変更・都市変更時に必要な場合のみレーダーレイヤー更新
+    // フレーム変更・レイヤー変更・ズーム帯変更・都市変更時に必要な場合のみレーダーレイヤー更新
     val nativeZoomBucket = when {
         currentZoom >= 9.0 -> 10
         currentZoom >= 6.5 -> 8
         else -> 6
     }
-    LaunchedEffect(styleRef, frame.validtime, nativeZoomBucket, city.id) {
+    LaunchedEffect(styleRef, layer, layerMeta, frame.validtime, nativeZoomBucket, city.id) {
         val st = styleRef ?: return@LaunchedEffect
-        val key = "${frame.validtime}_${nativeZoomBucket}_${city.id}"
+        val key = "${layer.name}_${frame.validtime}_${nativeZoomBucket}_${city.id}_${layerMeta?.hashCode()}"
         if (lastRadarKey == key) return@LaunchedEffect
         lastRadarKey = key
-        applyRadarAndPin(st, frame, currentZoom, city)
+        applyRadarAndPin(st, frame, currentZoom, city, layer, layerMeta)
     }
 
     // 都市切替時にカメラ移動
@@ -540,26 +599,32 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 時刻バッジ（左上）
+        // 時刻・レイヤーバッジ（左上）
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (frame.forecast) cs.tertiaryContainer else cs.surface.copy(alpha = 0.92f),
+            color = if (layer == RadarLayer.RAIN && frame.forecast) cs.tertiaryContainer else cs.surface.copy(alpha = 0.92f),
             modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
         ) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(frame.time.format(HHMM), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        index == n.nowIndex -> "現在"
-                        frame.forecast -> "予報"
-                        else -> "実況"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    softWrap = false,
-                    maxLines = 1,
-                    color = if (frame.forecast) cs.onTertiaryContainer else cs.onSurfaceVariant,
-                )
+                if (layer == RadarLayer.RAIN) {
+                    Text(frame.time.format(HHMM), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        when {
+                            index == n.nowIndex -> "現在"
+                            frame.forecast -> "予報"
+                            else -> "実況"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        softWrap = false,
+                        maxLines = 1,
+                        color = if (frame.forecast) cs.onTertiaryContainer else cs.onSurfaceVariant,
+                    )
+                } else {
+                    Text(layer.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text("実況", style = MaterialTheme.typography.labelMedium, softWrap = false, maxLines = 1, color = cs.primary)
+                }
             }
         }
 

@@ -64,12 +64,14 @@ enum class Feed(val staleMs: Long) {
     EXTRAS(10 * 60_000L),
     /** 気圧・体感温度・UV (Open-Meteo) */
     PRESSURE(15 * 60_000L),
+    /** 天気図・台風・大気質/黄砂・レーダー追加レイヤー */
+    ENV(10 * 60_000L),
 }
 
 /** 画面下のタブ。先頭の feed がその画面の主データ */
 enum class Tab(val label: String, val feeds: List<Feed>) {
-    TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE)),
-    RADAR("レーダー", listOf(Feed.RADAR)),
+    TODAY("天気", listOf(Feed.OVERVIEW, Feed.HOURLY, Feed.EXTRAS, Feed.PRESSURE, Feed.ENV)),
+    RADAR("レーダー", listOf(Feed.RADAR, Feed.ENV)),
     NEWS("ニュース", emptyList()),
     AI("ソラAI", emptyList()),
 }
@@ -109,6 +111,7 @@ data class UiState(
     val radar: FeedState<Nowcast> = FeedState(),
     val extras: FeedState<Extras> = FeedState(),
     val pressure: FeedState<PressureForecast> = FeedState(),
+    val env: FeedState<EnvironmentBundle> = FeedState(),
     val news: NewsState = NewsState(),
     val disaster: FeedState<DisasterBundle> = FeedState(),
     val aiBriefing: String? = null,
@@ -134,6 +137,7 @@ data class UiState(
         Feed.RADAR -> radar
         Feed.EXTRAS -> extras
         Feed.PRESSURE -> pressure
+        Feed.ENV -> env
     }
 
     val consensusReport: ConsensusReport?
@@ -415,6 +419,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
                     Feed.RADAR -> withTimeout(25_000) { NowcastRepository.load(city) }
                     Feed.EXTRAS -> withTimeout(25_000) { ExtrasRepository.load(getApplication(), city) }
                     Feed.PRESSURE -> withTimeout(15_000) { PressureRepository.fetch(city) }
+                    Feed.ENV -> withTimeout(15_000) { EnvironmentRepository.load(city) }
                 }
                 if (_state.value.city.id == city.id) {
                     set(f) { FeedState(data, false, null, System.currentTimeMillis(), city.id) }
@@ -446,6 +451,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
             Feed.RADAR -> s.copy(radar = fn(s.radar as FeedState<Any?>) as FeedState<Nowcast>)
             Feed.EXTRAS -> s.copy(extras = fn(s.extras as FeedState<Any?>) as FeedState<Extras>)
             Feed.PRESSURE -> s.copy(pressure = fn(s.pressure as FeedState<Any?>) as FeedState<PressureForecast>)
+            Feed.ENV -> s.copy(env = fn(s.env as FeedState<Any?>) as FeedState<EnvironmentBundle>)
         }
     }
 

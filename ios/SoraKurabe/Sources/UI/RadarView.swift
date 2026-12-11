@@ -21,6 +21,34 @@ public enum NowcastSummaryLogic {
     }
 }
 
+private enum RadarLayerOption: String, CaseIterable, Identifiable {
+    case rain
+    case lightning
+    case himawari
+    case land
+    case inund
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .rain: return "雨雲"
+        case .lightning: return "雷"
+        case .himawari: return "ひまわり"
+        case .land: return "土砂キキクル"
+        case .inund: return "浸水キキクル"
+        }
+    }
+    var subtitle: String {
+        switch self {
+        case .rain: return "気象庁 高解像度降水ナウキャスト"
+        case .lightning: return "気象庁 雷ナウキャスト（最新実況）"
+        case .himawari: return "気象衛星ひまわり 赤外雲画像（最新）"
+        case .land: return "気象庁 土砂災害危険度分布（キキクル）"
+        case .inund: return "気象庁 浸水害危険度分布（キキクル）"
+        }
+    }
+}
+
 public struct RadarView: View {
     @Environment(\.colorScheme) private var scheme
     @Bindable var vm: WeatherViewModel
@@ -28,6 +56,7 @@ public struct RadarView: View {
 
     @State private var selectedIndex: Int = 0
     @State private var isPlaying: Bool = false
+    @State private var layer: RadarLayerOption = .rain
 
     public var body: some View {
         Group {
@@ -37,30 +66,64 @@ public struct RadarView: View {
                 let summary = NowcastSummaryLogic.headline(n)
 
                 ZStack(alignment: .bottom) {
-                    // ネイティブ MapKit + 気象庁ナウキャスト PNG タイルオーバーレイ
-                    JMARadarMapView(city: vm.city, frame: frame)
+                    // ネイティブ MapKit + 気象庁 5レイヤー切替タイルオーバーレイ
+                    JMARadarMapView(city: vm.city, frame: frame, layer: layer, layerMeta: vm.env.data?.radarLayers)
                         .ignoresSafeArea(edges: .top)
+
+                    // 上部 Liquid Glass レイヤー切替チップ
+                    VStack {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(RadarLayerOption.allCases) { opt in
+                                    let on = layer == opt
+                                    Button {
+                                        withAnimation(.snappy(duration: 0.2)) {
+                                            layer = opt
+                                            if opt != .rain { isPlaying = false }
+                                        }
+                                    } label: {
+                                        Text(opt.label)
+                                            .font(.caption.weight(on ? .bold : .semibold))
+                                            .foregroundStyle(on ? .white : .primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                Capsule().fill(on ? Color.accentColor : Color(.systemBackground).opacity(0.86))
+                                            )
+                                            .shadow(radius: 2)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                        }
+                        Spacer()
+                    }
 
                     // 下部 Liquid Glass 浮遊コントロールパネル
                     VStack(spacing: 10) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(summary.title)
+                                Text(layer == .rain ? summary.title : layer.label)
                                     .font(.subheadline.weight(.bold))
-                                Text(summary.subtitle)
+                                Text(layer == .rain ? summary.subtitle : layer.subtitle)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(frame.time.hhmm)
+                            Text(layer == .rain ? frame.time.hhmm : "実況")
                                 .font(.headline.monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(frame.isForecast ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.10))
+                                    Capsule().fill((layer == .rain && frame.isForecast) ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.10))
                                 )
                         }
 
+                        if layer == .rain {
                         // 5分ごとの降水強度バー（タップで時刻選択）
                         HStack(alignment: .bottom, spacing: 3) {
                             let maxMmh = max(5.0, n.points.compactMap(\.mmh).max() ?? 0)
@@ -133,6 +196,7 @@ public struct RadarView: View {
                                 }
                             }
                         }
+                        } // if layer == .rain
                     }
                     .padding(14)
                     .liquidGlassCard(cornerRadius: 26)
@@ -201,6 +265,8 @@ public struct RadarView: View {
 private struct JMARadarMapView: UIViewRepresentable {
     let city: City
     let frame: RadarFrame
+    let layer: RadarLayerOption
+    let layerMeta: RadarLayerMeta?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -213,7 +279,7 @@ private struct JMARadarMapView: UIViewRepresentable {
         map.showsScale = true
         map.pointOfInterestFilter = .excludingAll
         center(map, on: city, animated: false)
-        updateOverlay(map, frame: frame, coordinator: context.coordinator)
+        updateOverlay(map, frame: frame, layer: layer, layerMeta: layerMeta, coordinator: context.coordinator)
         return map
     }
 
@@ -222,8 +288,9 @@ private struct JMARadarMapView: UIViewRepresentable {
             context.coordinator.lastCityID = city.id
             center(map, on: city, animated: true)
         }
-        if context.coordinator.lastFrameID != frame.id {
-            updateOverlay(map, frame: frame, coordinator: context.coordinator)
+        let key = "\(layer.rawValue)_\(frame.id)_\(layerMeta?.hashValue ?? 0)"
+        if context.coordinator.lastFrameID != key {
+            updateOverlay(map, frame: frame, layer: layer, layerMeta: layerMeta, coordinator: context.coordinator)
         }
     }
 
@@ -241,11 +308,25 @@ private struct JMARadarMapView: UIViewRepresentable {
         map.addAnnotation(pin)
     }
 
-    private func updateOverlay(_ map: MKMapView, frame: RadarFrame, coordinator: Coordinator) {
-        coordinator.lastFrameID = frame.id
-        let overlay = JMARadarTileOverlay(frame: frame)
+    private func updateOverlay(_ map: MKMapView, frame: RadarFrame, layer: RadarLayerOption, layerMeta: RadarLayerMeta?, coordinator: Coordinator) {
+        coordinator.lastFrameID = "\(layer.rawValue)_\(frame.id)_\(layerMeta?.hashValue ?? 0)"
         let oldOverlays = map.overlays
-        map.addOverlay(overlay, level: .aboveRoads)
+        let overlay: MKTileOverlay?
+        switch layer {
+        case .rain:
+            overlay = JMARadarTileOverlay(frame: frame)
+        case .lightning:
+            overlay = layerMeta?.lightningTileURL.map { FixedZoomTileOverlay(template: $0, nativeZ: 6) }
+        case .himawari:
+            overlay = layerMeta?.himawariTileURL.map { FixedZoomTileOverlay(template: $0, nativeZ: 5) }
+        case .land:
+            overlay = layerMeta?.landRiskTileURL.map { FixedZoomTileOverlay(template: $0, nativeZ: 6) }
+        case .inund:
+            overlay = layerMeta?.inundRiskTileURL.map { FixedZoomTileOverlay(template: $0, nativeZ: 6) }
+        }
+        if let overlay {
+            map.addOverlay(overlay, level: .aboveRoads)
+        }
         if !oldOverlays.isEmpty {
             map.removeOverlays(oldOverlays)
         }
@@ -379,5 +460,61 @@ private final class JMARadarTileOverlay: MKTileOverlay {
             UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: outSize))
         }
         return scaled.pngData()
+    }
+}
+
+/// 雷・ひまわり・キキクル用の単一ネイティブズームタイルオーバーレイ（拡大時は親タイルを切り出し拡大）
+private final class FixedZoomTileOverlay: MKTileOverlay {
+    private let template: String
+    private let fixedNativeZ: Int
+
+    init(template: String, nativeZ: Int) {
+        self.template = template
+        self.fixedNativeZ = nativeZ
+        super.init(urlTemplate: nil)
+        self.canReplaceMapContent = false
+        self.minimumZ = 3
+        self.maximumZ = 16
+        self.tileSize = CGSize(width: 256, height: 256)
+    }
+
+    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        let box = TileResultBox(call: result)
+        let z = path.z
+        let x = path.x
+        let y = path.y
+        let targetZ = min(z, fixedNativeZ)
+        let dz = max(0, z - targetZ)
+        let px = x >> dz
+        let py = y >> dz
+        let urlStr = template
+            .replacingOccurrences(of: "{z}", with: "\(targetZ)")
+            .replacingOccurrences(of: "{x}", with: "\(px)")
+            .replacingOccurrences(of: "{y}", with: "\(py)")
+        guard let url = URL(string: urlStr) else { box.call(nil, nil); return }
+        URLSession.shared.dataTask(with: url) { data, resp, _ in
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), let data, !data.isEmpty else {
+                box.call(nil, nil)
+                return
+            }
+            if dz == 0 {
+                box.call(data, nil)
+            } else {
+                let lx = x - (px << dz)
+                let ly = y - (py << dz)
+                guard let img = UIImage(data: data), let cg = img.cgImage else { box.call(nil, nil); return }
+                let div = CGFloat(1 << dz)
+                let sw = CGFloat(cg.width) / div
+                let sh = CGFloat(cg.height) / div
+                guard let cropped = cg.cropping(to: CGRect(x: CGFloat(lx) * sw, y: CGFloat(ly) * sh, width: max(1, sw), height: max(1, sh))) else {
+                    box.call(nil, nil); return
+                }
+                let out = UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256)).image { ctx in
+                    ctx.cgContext.interpolationQuality = .low
+                    UIImage(cgImage: cropped).draw(in: CGRect(x: 0, y: 0, width: 256, height: 256))
+                }
+                box.call(out.pngData(), nil)
+            }
+        }.resume()
     }
 }
