@@ -16,6 +16,8 @@ import app.sorakurabe.data.ConsensusAnalyzer
 import app.sorakurabe.data.ConsensusReport
 import app.sorakurabe.data.DisasterBundle
 import app.sorakurabe.data.DisasterRepository
+import app.sorakurabe.data.EnvironmentBundle
+import app.sorakurabe.data.EnvironmentRepository
 import app.sorakurabe.data.NowcastRepository
 import app.sorakurabe.data.NewsBundle
 import app.sorakurabe.data.NewsRepository
