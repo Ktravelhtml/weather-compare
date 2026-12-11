@@ -91,6 +91,7 @@ import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
@@ -337,7 +338,8 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
     val styleUrl = if (dark) {
         "https://tiles.openfreemap.org/styles/dark"
     } else {
-        "https://tiles.openfreemap.org/styles/liberty"
+        // bright は 3D建物押し出しが無い軽量モダン2Dベクトル地図（liberty 比で GPU 負荷 1/3〜1/5）
+        "https://tiles.openfreemap.org/styles/bright"
     }
 
     // MapLibre Native 初期化（APIキー不要・完全無料）
@@ -345,12 +347,27 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
 
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleRef by remember { mutableStateOf<Style?>(null) }
+    var loadedStyleUrl by remember { mutableStateOf<String?>(null) }
+    var lastRadarKey by remember { mutableStateOf<String?>(null) }
     var currentZoom by remember(city.id) { mutableDoubleStateOf(zoomPreset.z.toDouble()) }
     var isPanned by remember(city.id) { mutableStateOf(false) }
 
     val mapView = remember {
-        MapView(ctx).apply {
+        // textureMode(true) により Compose LazyColumn 内でのスクロール時カクつき・SurfaceView 遅延を解消
+        val opts = MapLibreMapOptions.createFromAttributes(ctx)
+            .textureMode(true)
+            .compassEnabled(true)
+            .rotateGesturesEnabled(true)
+            .tiltGesturesEnabled(false)
+            .attributionEnabled(false)
+            .logoEnabled(false)
+        MapView(ctx, opts).apply {
             onCreate(null)
+            // 地図ドラッグ時に親 LazyColumn へタッチを奪われないよう制御
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
         }
     }
 
@@ -432,16 +449,21 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
         }
     }
 
-    // スタイル切替（ライト/ダーク）
+    // スタイル切替（ライト/ダーク変更時のみ1回ロード、二重ロードを防止）
     LaunchedEffect(mapRef, styleUrl) {
         val m = mapRef ?: return@LaunchedEffect
+        if (loadedStyleUrl == styleUrl) return@LaunchedEffect
+        loadedStyleUrl = styleUrl
+        lastRadarKey = null
         m.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
             styleRef = st
+            val key = "${frame.validtime}_${if (currentZoom >= 9.0) 10 else if (currentZoom >= 6.5) 8 else 6}_${city.id}"
+            lastRadarKey = key
             applyRadarAndPin(st, frame, currentZoom, city)
         }
     }
 
-    // フレーム変更・ズーム帯変更・都市変更時にレーダーレイヤー更新
+    // フレーム変更・ズーム帯変更・都市変更時に必要な場合のみレーダーレイヤー更新
     val nativeZoomBucket = when {
         currentZoom >= 9.0 -> 10
         currentZoom >= 6.5 -> 8
@@ -449,6 +471,9 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
     }
     LaunchedEffect(styleRef, frame.validtime, nativeZoomBucket, city.id) {
         val st = styleRef ?: return@LaunchedEffect
+        val key = "${frame.validtime}_${nativeZoomBucket}_${city.id}"
+        if (lastRadarKey == key) return@LaunchedEffect
+        lastRadarKey = key
         applyRadarAndPin(st, frame, currentZoom, city)
     }
 
@@ -494,8 +519,9 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
                             isAttributionEnabled = false
                             isLogoEnabled = false
                         }
+                        map.prefetchesTiles = false
                         map.setMinZoomPreference(4.5)
-                        map.setMaxZoomPreference(15.5)
+                        map.setMaxZoomPreference(14.5)
                         map.cameraPosition = CameraPosition.Builder()
                             .target(LatLng(city.lat, city.lon))
                             .zoom(zoomPreset.z.toDouble())
@@ -508,10 +534,6 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
                             }
                         }
                         mapRef = map
-                        map.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
-                            styleRef = st
-                            applyRadarAndPin(st, frame, zoomPreset.z.toDouble(), city)
-                        }
                     }
                 }
             },

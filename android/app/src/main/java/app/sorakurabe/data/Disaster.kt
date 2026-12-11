@@ -59,11 +59,14 @@ data class PrefWarning(
     val class10Codes: List<String> = emptyList(),
 )
 
-/** 気象庁公式 class10s GeoJSON の1区域（全国153区域） */
+/** 気象庁公式 class10s GeoJSON の1区域（全国153区域・正規化メルカトル座標を事前計算済み） */
 data class JmaRegionPoly(
     val code: String,
     val name: String,
-    val rings: List<List<Pair<Double, Double>>>, // list of rings, each ring is list of (lon, lat)
+    /** 各リングは正規化メルカトル座標 (mx, my) in 0..1 の FloatArray [x0, y0, x1, y1, ...] */
+    val ringsMercator: List<FloatArray>,
+    val centerMx: Float,
+    val centerMy: Float,
     val centerLat: Double,
     val centerLon: Double,
 )
@@ -126,26 +129,47 @@ object DisasterRepository {
                 val type = geom.optString("type")
                 val coords = geom.optJSONArray("coordinates") ?: continue
 
-                val rings = ArrayList<List<Pair<Double, Double>>>()
+                val ringsMerc = ArrayList<FloatArray>()
                 var minLat = Double.MAX_VALUE
                 var maxLat = -Double.MAX_VALUE
                 var minLon = Double.MAX_VALUE
                 var maxLon = -Double.MAX_VALUE
 
+                fun toMx(lon: Double): Float = ((lon + 180.0) / 360.0).toFloat()
+                fun toMy(lat: Double): Float {
+                    val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+                    return ((1.0 - kotlin.math.ln(kotlin.math.tan(rad) + 1.0 / kotlin.math.cos(rad)) / Math.PI) / 2.0).toFloat()
+                }
+
                 fun parseRing(ringArr: JSONArray) {
-                    val pts = ArrayList<Pair<Double, Double>>(ringArr.length())
+                    val buf = FloatArray(ringArr.length() * 2)
+                    var outLen = 0
+                    var prevMx = Float.NaN
+                    var prevMy = Float.NaN
+                    // 描画負荷を下げるため、0.00018（約7km未満の微小頂点）を間引きつつ輪郭精度を保持
+                    val minDistSq = 0.00018f * 0.00018f
                     for (k in 0 until ringArr.length()) {
                         val pt = ringArr.optJSONArray(k) ?: continue
                         val lon = pt.optDouble(0, Double.NaN)
                         val lat = pt.optDouble(1, Double.NaN)
                         if (lon.isNaN() || lat.isNaN()) continue
-                        pts.add(lon to lat)
                         if (lat < minLat) minLat = lat
                         if (lat > maxLat) maxLat = lat
                         if (lon < minLon) minLon = lon
                         if (lon > maxLon) maxLon = lon
+                        val mx = toMx(lon)
+                        val my = toMy(lat)
+                        if (!prevMx.isNaN() && k < ringArr.length() - 1) {
+                            val dx = mx - prevMx
+                            val dy = my - prevMy
+                            if (dx * dx + dy * dy < minDistSq) continue
+                        }
+                        buf[outLen++] = mx
+                        buf[outLen++] = my
+                        prevMx = mx
+                        prevMy = my
                     }
-                    if (pts.size >= 3) rings.add(pts)
+                    if (outLen >= 6) ringsMerc.add(buf.copyOf(outLen))
                 }
 
                 if (type == "MultiPolygon") {
@@ -159,14 +183,18 @@ object DisasterRepository {
                     if (outer != null) parseRing(outer)
                 }
 
-                if (rings.isNotEmpty() && minLat < maxLat) {
+                if (ringsMerc.isNotEmpty() && minLat < maxLat) {
+                    val cLat = (minLat + maxLat) / 2.0
+                    val cLon = (minLon + maxLon) / 2.0
                     result.add(
                         JmaRegionPoly(
                             code = code,
                             name = name,
-                            rings = rings,
-                            centerLat = (minLat + maxLat) / 2.0,
-                            centerLon = (minLon + maxLon) / 2.0,
+                            ringsMercator = ringsMerc,
+                            centerMx = toMx(cLon),
+                            centerMy = toMy(cLat),
+                            centerLat = cLat,
+                            centerLon = cLon,
                         )
                     )
                 }

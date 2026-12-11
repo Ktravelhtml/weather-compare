@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -683,6 +684,26 @@ private fun JmaChoroplethCanvas(
     val borderStrokeColor = if (isQuake) Color(0xFF475569) else Color(0xFF334155)
     val defaultFillColor = if (isQuake) Color(0xFF1E293B) else Color(0xFFC8CED6)
 
+    // 全153区域の Path を基準座標系（scale = 10000f）で1回だけ事前構築してGPUキャッシュ！
+    // パン・ズーム時は頂点ループも Path 生成もゼロで行列変換のみ実行 → 120fps動作
+    val baseScale = 10_000f
+    val cachedPaths = remember(polygons) {
+        polygons.map { poly ->
+            val path = Path()
+            poly.ringsMercator.forEach { arr ->
+                if (arr.size < 6) return@forEach
+                path.moveTo(arr[0] * baseScale, arr[1] * baseScale)
+                var i = 2
+                while (i + 1 < arr.size) {
+                    path.lineTo(arr[i] * baseScale, arr[i + 1] * baseScale)
+                    i += 2
+                }
+                path.close()
+            }
+            poly.code to path
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -699,12 +720,12 @@ private fun JmaChoroplethCanvas(
                     if (polygons.isEmpty()) return@detectTapGestures
                     val w = size.width.toDouble()
                     val h = size.height.toDouble()
-                    val cx = mercX(centerLon, zoom.toDouble())
-                    val cy = mercY(centerLat, zoom.toDouble())
-                    // Find closest polygon center within tap threshold
+                    val worldPx = 256.0 * 2.0.pow(zoom.toDouble())
+                    val cx = normMercX(centerLon) * worldPx
+                    val cy = normMercY(centerLat) * worldPx
                     val hit = polygons.minByOrNull { p ->
-                        val px = w / 2.0 + (mercX(p.centerLon, zoom.toDouble()) - cx)
-                        val py = h / 2.0 + (mercY(p.centerLat, zoom.toDouble()) - cy)
+                        val px = w / 2.0 + (p.centerMx * worldPx - cx)
+                        val py = h / 2.0 + (p.centerMy * worldPx - cy)
                         val dx = px - tap.x
                         val dy = py - tap.y
                         dx * dx + dy * dy
@@ -714,67 +735,55 @@ private fun JmaChoroplethCanvas(
             },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val w = size.width.toDouble()
-            val h = size.height.toDouble()
-            val z = zoom.toDouble()
-            val cx = mercX(centerLon, z)
-            val cy = mercY(centerLat, z)
-
-            fun toScreen(lon: Double, lat: Double): Offset {
-                val sx = (w / 2.0 + (mercX(lon, z) - cx)).toFloat()
-                val sy = (h / 2.0 + (mercY(lat, z) - cy)).toFloat()
-                return Offset(sx, sy)
-            }
-
+            val w = size.width
+            val h = size.height
+            val worldPx = (256.0 * 2.0.pow(zoom.toDouble())).toFloat()
+            val cx = normMercX(centerLon).toFloat() * worldPx
+            val cy = normMercY(centerLat).toFloat() * worldPx
+            val s = worldPx / baseScale
             val areaIntensities = quakeDetail?.areaIntensities.orEmpty()
+            val normalStrokeW = (0.75.dp.toPx() / s).coerceAtLeast(0.05f)
+            val selStrokeW = (2.4.dp.toPx() / s).coerceAtLeast(0.15f)
 
-            // 1. 全153区域ポリゴンを塗り分け描画
-            polygons.forEach { poly ->
-                val fill = if (isQuake) {
-                    val inten = areaIntensities[poly.code]
-                    if (inten != null) eqIntensityColor(inten) else defaultFillColor
-                } else {
-                    val cw = bundle.warningsByClass10[poly.code]
-                    if (cw != null) jmaWarningColor(cw.maxLevel) else defaultFillColor
-                }
-
-                val isSelected = !isQuake && poly.code == selectedClass10
-                val path = Path()
-                poly.rings.forEach { ring ->
-                    if (ring.size < 3) return@forEach
-                    val first = toScreen(ring[0].first, ring[0].second)
-                    path.moveTo(first.x, first.y)
-                    for (i in 1 until ring.size) {
-                        val pt = toScreen(ring[i].first, ring[i].second)
-                        path.lineTo(pt.x, pt.y)
+            // 1. GPU行列変換で全153区域を一括描画（毎フレームのPath生成・三角関数計算ゼロ）
+            withTransform({
+                translate(left = w / 2f - cx, top = h / 2f - cy)
+                scale(scaleX = s, scaleY = s, pivot = Offset.Zero)
+            }) {
+                val normalStroke = Stroke(width = normalStrokeW, join = StrokeJoin.Round)
+                val selStroke = Stroke(width = selStrokeW, join = StrokeJoin.Round)
+                cachedPaths.forEach { (code, path) ->
+                    val fill = if (isQuake) {
+                        val inten = areaIntensities[code]
+                        if (inten != null) eqIntensityColor(inten) else defaultFillColor
+                    } else {
+                        val cw = bundle.warningsByClass10[code]
+                        if (cw != null) jmaWarningColor(cw.maxLevel) else defaultFillColor
                     }
-                    path.close()
+                    val isSelected = !isQuake && code == selectedClass10
+                    drawPath(path, color = fill, style = Fill)
+                    drawPath(
+                        path,
+                        color = if (isSelected) Color(0xFF0EA5E9) else borderStrokeColor,
+                        style = if (isSelected) selStroke else normalStroke,
+                    )
                 }
-                drawPath(path, color = fill, style = Fill)
-                drawPath(
-                    path,
-                    color = if (isSelected) Color(0xFF0EA5E9) else borderStrokeColor,
-                    style = Stroke(
-                        width = if (isSelected) 2.5.dp.toPx() else 0.75.dp.toPx(),
-                        join = StrokeJoin.Round,
-                    ),
-                )
             }
 
             // 2. 地震モード：EQMonitor風の赤い「×」震源マーカーを描画
             if (isQuake) {
                 selectedQuake?.let { q ->
                     if (q.lat != null && q.lon != null) {
-                        val pt = toScreen(q.lon, q.lat)
+                        val pt = Offset(
+                            w / 2f + (normMercX(q.lon).toFloat() * worldPx - cx),
+                            h / 2f + (normMercY(q.lat).toFloat() * worldPx - cy),
+                        )
                         val arm = 10.dp.toPx()
-                        // Subtle seismic pulse rings
                         val ringColor = eqIntensityColor(q.maxIntensity)
                         drawCircle(ringColor.copy(alpha = 0.22f), radius = 38.dp.toPx(), center = pt)
                         drawCircle(ringColor.copy(alpha = 0.55f), radius = 38.dp.toPx(), center = pt, style = Stroke(1.5.dp.toPx()))
-                        // White outline X
                         drawLine(Color.White, Offset(pt.x - arm, pt.y - arm), Offset(pt.x + arm, pt.y + arm), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
                         drawLine(Color.White, Offset(pt.x + arm, pt.y - arm), Offset(pt.x - arm, pt.y + arm), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
-                        // Red X
                         drawLine(Color(0xFFFF2800), Offset(pt.x - arm, pt.y - arm), Offset(pt.x + arm, pt.y + arm), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
                         drawLine(Color(0xFFFF2800), Offset(pt.x + arm, pt.y - arm), Offset(pt.x - arm, pt.y + arm), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
                     }
@@ -784,10 +793,9 @@ private fun JmaChoroplethCanvas(
     }
 }
 
-private fun mercX(lon: Double, zoom: Double): Double =
-    ((lon + 180.0) / 360.0) * 256.0 * 2.0.pow(zoom)
+private fun normMercX(lon: Double): Double = (lon + 180.0) / 360.0
 
-private fun mercY(lat: Double, zoom: Double): Double {
+private fun normMercY(lat: Double): Double {
     val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
-    return ((1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0) * 256.0 * 2.0.pow(zoom)
+    return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0
 }
