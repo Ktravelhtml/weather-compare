@@ -191,6 +191,8 @@ public struct NewsTabView: View {
                     Text(newsDateText(item))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                 }
 

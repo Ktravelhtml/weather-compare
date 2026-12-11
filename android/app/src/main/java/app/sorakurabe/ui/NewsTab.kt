@@ -196,7 +196,7 @@ private fun NewsRow(item: NewsItem, onClick: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                    Text(srcLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Text(srcLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
                     Surface(color = badgeBg, shape = RoundedCornerShape(99.dp)) {
                         Text(
                             item.kind.label,
@@ -204,12 +204,16 @@ private fun NewsRow(item: NewsItem, onClick: () -> Unit) {
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = badgeFg,
+                            softWrap = false,
+                            maxLines = 1,
                         )
                     }
                     Text(
                         item.dateText() ?: "—",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant,
+                        softWrap = false,
+                        maxLines = 1,
                     )
                 }
                 Text(

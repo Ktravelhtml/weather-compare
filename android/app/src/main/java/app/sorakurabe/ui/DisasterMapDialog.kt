@@ -2,18 +2,16 @@
 
 package app.sorakurabe.ui
 
-import android.graphics.BitmapFactory
-import android.util.LruCache
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,21 +19,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,193 +59,458 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.sorakurabe.data.DisasterBundle
 import app.sorakurabe.data.DisasterRepository
-import app.sorakurabe.data.PrefWarning
+import app.sorakurabe.data.JmaRegionPoly
+import app.sorakurabe.data.QuakeDetail
 import app.sorakurabe.data.QuakeItem
-import app.sorakurabe.data.TileCache
-import app.sorakurabe.data.TileMath
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlin.math.floor
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.pow
-import kotlin.math.roundToInt
+import kotlin.math.tan
 
 enum class DisasterMapMode(val label: String) {
-    QUAKE("地震マップ"),
-    WARNING("全国の警報マップ"),
+    QUAKE("地震（EQMonitor風）"),
+    WARNING("気象警報・注意報"),
 }
 
-private object DisasterTileCache {
-    private val cache = object : LruCache<String, ImageBitmap>(20 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
-    }
-    fun peek(url: String): ImageBitmap? = cache.get(url)
-    suspend fun get(url: String): ImageBitmap? {
-        cache.get(url)?.let { return it }
-        val bytes = runCatching { TileCache.get(url) }.getOrNull() ?: return null
-        return withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }?.also { cache.put(url, it) }
-    }
+// ===== 気象庁公式 警報・注意報レベル色 =====
+private fun jmaWarningColor(level: Int): Color = when {
+    level >= 5 -> Color(0xFF0C000C) // レベル5 特別警報（黒）
+    level == 4 -> Color(0xFFAA00AA) // レベル4 危険警報（紫）
+    level == 3 -> Color(0xFFFF2800) // レベル3 警報（赤）
+    level == 2 -> Color(0xFFF2E700) // レベル2 注意報（黄）
+    else -> Color(0xFFC8CED6)       // 発表なし（灰）
+}
+
+// ===== 気象庁 / EQMonitor 公式震度カラー =====
+private fun eqIntensityColor(raw: String): Color = when (DisasterRepository.formatIntensityLabel(raw)) {
+    "7" -> Color(0xFFB40068)
+    "6強" -> Color(0xFFA50021)
+    "6弱" -> Color(0xFFFF2800)
+    "5強" -> Color(0xFFFF9900)
+    "5弱" -> Color(0xFFFFE600)
+    "4" -> Color(0xFFFAE696)
+    "3" -> Color(0xFF0041FF)
+    "2" -> Color(0xFF00AAFF)
+    "1" -> Color(0xFF4A7298)
+    else -> Color(0xFF334155)
+}
+
+private fun eqIntensityTextColor(raw: String): Color = when (DisasterRepository.formatIntensityLabel(raw)) {
+    "4", "5弱" -> Color(0xFF111827)
+    else -> Color.White
 }
 
 @Composable
 fun DisasterMapDialog(
     bundle: DisasterBundle,
-    initialMode: DisasterMapMode = DisasterMapMode.QUAKE,
+    initialMode: DisasterMapMode,
     onClose: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
-    val cs = MaterialTheme.colorScheme
     var mode by remember { mutableStateOf(initialMode) }
+    var polygons by remember { mutableStateOf<List<JmaRegionPoly>>(emptyList()) }
+    var polyLoading by remember { mutableStateOf(true) }
+
     var selectedQuake by remember { mutableStateOf(bundle.quakes.firstOrNull()) }
-    var selectedWarning by remember { mutableStateOf(bundle.warnings.firstOrNull()) }
+    var quakeDetail by remember { mutableStateOf<QuakeDetail?>(null) }
+    var detailLoading by remember { mutableStateOf(false) }
 
-    val initLat = if (mode == DisasterMapMode.QUAKE) selectedQuake?.lat ?: 36.2 else 36.5
-    val initLon = if (mode == DisasterMapMode.QUAKE) selectedQuake?.lon ?: 137.5 else 137.5
-    var centerWorldX by remember { mutableDoubleStateOf(TileMath.x(initLon, 0)) }
-    var centerWorldY by remember { mutableDoubleStateOf(TileMath.y(initLat, 0)) }
-    var zoomFloat by remember { mutableFloatStateOf(if (mode == DisasterMapMode.QUAKE && selectedQuake?.lat != null) 7.2f else 5.2f) }
+    var selectedClass10 by remember { mutableStateOf<String?>(null) }
 
-    fun focusOn(lat: Double?, lon: Double?, z: Float) {
-        if (lat == null || lon == null) return
-        centerWorldX = TileMath.x(lon, 0)
-        centerWorldY = TileMath.y(lat, 0)
-        zoomFloat = z
+    // マップ視点（日本全体 or 震源中心）
+    var centerLat by remember { mutableDoubleStateOf(36.5) }
+    var centerLon by remember { mutableDoubleStateOf(137.8) }
+    var zoom by remember { mutableFloatStateOf(5.2f) }
+
+    LaunchedEffect(Unit) {
+        polyLoading = true
+        polygons = runCatching { DisasterRepository.loadRegionPolygons() }.getOrDefault(emptyList())
+        polyLoading = false
     }
+
+    LaunchedEffect(mode, selectedQuake) {
+        if (mode == DisasterMapMode.QUAKE) {
+            val q = selectedQuake
+            if (q?.lat != null && q.lon != null) {
+                centerLat = q.lat
+                centerLon = q.lon
+                zoom = 7.4f
+            } else {
+                centerLat = 36.5
+                centerLon = 137.8
+                zoom = 5.2f
+            }
+            val jf = q?.jsonFile
+            if (jf != null) {
+                detailLoading = true
+                quakeDetail = DisasterRepository.loadQuakeDetail(jf)
+                detailLoading = false
+            } else {
+                quakeDetail = null
+            }
+        } else {
+            centerLat = 36.8
+            centerLon = 138.0
+            zoom = 5.3f
+        }
+    }
+
+    val isQuake = mode == DisasterMapMode.QUAKE
+    val bgContainer = if (isQuake) Color(0xFF0B1220) else MaterialTheme.colorScheme.surface
+    val onBg = if (isQuake) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurface
+    val subOnBg = if (isQuake) Color(0xFF94A3B8) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        BackHandler(onBack = onClose)
-        Surface(Modifier.fillMaxSize()) {
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = onClose) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "閉じる")
+        Scaffold(
+            containerColor = bgContainer,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = if (isQuake) Color(0xFF0F172A) else Color(0xFF0B5AA2),
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White,
+                    ),
+                    title = {
+                        Text(
+                            if (isQuake) "地震情報マップ" else "気象警報・注意報マップ",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "閉じる")
+                        }
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = {
+                                uri.openUri(
+                                    if (isQuake) DisasterRepository.YAHOO_QUAKE_URL
+                                    else DisasterRepository.JMA_WARN_MAP_URL
+                                )
                             }
+                        ) {
+                            Text(
+                                if (isQuake) "Yahoo! ↗" else "気象庁 ↗",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                )
+            },
+        ) { pad ->
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                // モード切替
+                SingleChoiceSegmentedButtonRow(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    DisasterMapMode.entries.forEachIndexed { idx, m ->
+                        SegmentedButton(
+                            selected = mode == m,
+                            onClick = { mode = m },
+                            shape = SegmentedButtonDefaults.itemShape(idx, DisasterMapMode.entries.size),
+                        ) {
+                            Text(m.label, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+
+                // ===== 気象庁公式 class10s ポリゴン地図 =====
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .padding(horizontal = 12.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isQuake) Color(0xFF0A1424) else Color(0xFFA9D1F5))
+                        .border(
+                            1.dp,
+                            if (isQuake) Color(0xFF1E293B) else Color(0xFF64748B).copy(alpha = 0.45f),
+                            RoundedCornerShape(16.dp),
+                        ),
+                ) {
+                    JmaChoroplethCanvas(
+                        polygons = polygons,
+                        mode = mode,
+                        bundle = bundle,
+                        selectedQuake = selectedQuake,
+                        quakeDetail = quakeDetail,
+                        selectedClass10 = selectedClass10,
+                        centerLat = centerLat,
+                        centerLon = centerLon,
+                        zoom = zoom,
+                        onPanZoom = { dLat, dLon, zFactor ->
+                            zoom = (zoom + kotlin.math.log2(zFactor)).coerceIn(4.4f, 9.5f)
+                            centerLat = (centerLat + dLat).coerceIn(22.0, 47.0)
+                            centerLon = (centerLon + dLon).coerceIn(122.0, 150.0)
                         },
-                        title = { Text("地震・警報マップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
-                        actions = {
-                            TextButton(onClick = {
-                                uri.openUri(if (mode == DisasterMapMode.QUAKE) DisasterRepository.YAHOO_QUAKE_URL else DisasterRepository.YAHOO_WARN_URL)
-                            }) { Text("Yahoo!災害 ↗") }
+                        onSelectPolygon = { code ->
+                            selectedClass10 = code
                         },
                     )
-                },
-            ) { pad ->
-                Column(Modifier.padding(pad).fillMaxSize()) {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        DisasterMapMode.entries.forEachIndexed { i, m ->
-                            SegmentedButton(
-                                selected = mode == m,
-                                onClick = {
-                                    mode = m
-                                    if (m == DisasterMapMode.QUAKE) {
-                                        focusOn(selectedQuake?.lat ?: 36.2, selectedQuake?.lon ?: 137.5, 7.0f)
-                                    } else {
-                                        focusOn(36.5, 137.5, 5.2f)
-                                    }
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(i, DisasterMapMode.entries.size),
-                            ) { Text(m.label) }
+
+                    if (polyLoading) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(12.dp)) {
+                                Row(
+                                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                    Text("気象庁ポリゴン地図を読み込み中…", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
 
-                    // インタラクティブ日本地図
-                    DisasterInteractiveMap(
-                        mode = mode,
-                        quakes = bundle.quakes,
-                        warnings = bundle.warnings,
-                        selectedQuake = selectedQuake,
-                        selectedWarning = selectedWarning,
-                        centerWorldX = centerWorldX,
-                        centerWorldY = centerWorldY,
-                        zoomFloat = zoomFloat,
-                        onTransform = { nx, ny, nz ->
-                            centerWorldX = nx
-                            centerWorldY = ny
-                            zoomFloat = nz
-                        },
-                        onSelectQuake = { q -> selectedQuake = q; focusOn(q.lat, q.lon, 7.5f) },
-                        onSelectWarning = { w -> selectedWarning = w; focusOn(w.lat, w.lon, 7.0f) },
-                        modifier = Modifier.fillMaxWidth().height(290.dp).padding(horizontal = 12.dp),
-                    )
+                    // ズーム＆全体表示コントロール（左下）
+                    Column(
+                        Modifier.align(Alignment.BottomStart).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MapCircleButton(icon = Icons.Outlined.Add, desc = "拡大", dark = isQuake) {
+                            zoom = (zoom + 0.8f).coerceAtMost(9.5f)
+                        }
+                        MapCircleButton(icon = Icons.Outlined.Remove, desc = "縮小", dark = isQuake) {
+                            zoom = (zoom - 0.8f).coerceAtLeast(4.4f)
+                        }
+                        MapCircleButton(icon = Icons.Outlined.CenterFocusWeak, desc = "全国", dark = isQuake) {
+                            centerLat = 36.8
+                            centerLon = 138.0
+                            zoom = 5.2f
+                        }
+                    }
 
-                    Spacer(Modifier.height(8.dp))
+                    // 凡例（右下：気象庁公式 / EQMonitor）
+                    if (isQuake) {
+                        EqLegendOverlay(Modifier.align(Alignment.BottomEnd).padding(8.dp))
+                    } else {
+                        JmaWarningLegendOverlay(Modifier.align(Alignment.BottomEnd).padding(8.dp))
+                    }
 
-                    // 下部の直近一覧（タップで地図が該当震源・地域へ移動）
+                    // 選択中ポリゴンのツールチップ（上部）
+                    if (!isQuake && selectedClass10 != null) {
+                        val polyName = polygons.firstOrNull { it.code == selectedClass10 }?.name ?: ""
+                        val cw = bundle.warningsByClass10[selectedClass10]
+                        Surface(
+                            color = Color(0xFF0F172A).copy(alpha = 0.90f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(
+                                    if (cw != null) "${cw.prefName}（${cw.areaName}）" else polyName,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    cw?.alerts?.joinToString("・") { it.name } ?: "発表中の警報・注意報なし",
+                                    color = if (cw != null) Color(0xFFFDE047) else Color(0xFFCBD5E1),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ===== 下部パネル：EQMonitor風 地震詳細＆履歴 / 気象庁 警報一覧 =====
+                if (isQuake) {
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (mode == DisasterMapMode.QUAKE) {
-                            items(bundle.quakes, key = { it.id }) { q ->
-                                val isSel = q.id == selectedQuake?.id
-                                ElevatedCard(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .then(if (isSel) Modifier.border(2.dp, cs.primary, RoundedCornerShape(12.dp)) else Modifier)
-                                        .clickable {
-                                            selectedQuake = q
-                                            focusOn(q.lat, q.lon, 7.5f)
-                                        },
+                        // 選択中地震のEQMonitor風サマリーカード
+                        selectedQuake?.let { q ->
+                            item {
+                                EqSelectedSummaryCard(q, quakeDetail, detailLoading)
+                            }
+                        }
+
+                        // 各地の観測震度（詳細が取れた場合）
+                        val prefs = quakeDetail?.prefIntensities.orEmpty()
+                        if (prefs.isNotEmpty()) {
+                            item {
+                                Text(
+                                    "各地の震度（気象庁詳細）",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = subOnBg,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                )
+                            }
+                            items(prefs.take(6)) { p ->
+                                Surface(
+                                    color = Color(0xFF151F32),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        EqIntensityBox(p.maxInt, size = 34)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.prefName, color = onBg, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                p.cities.take(8).joinToString("・") { "${it.name}(${DisasterRepository.formatIntensityLabel(it.maxInt)})" },
+                                                color = subOnBg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Text(
+                                "直近の地震履歴",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = subOnBg,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                            )
+                        }
+
+                        items(bundle.quakes, key = { it.id }) { q ->
+                            val isSel = q.id == selectedQuake?.id
+                            Surface(
+                                color = if (isSel) Color(0xFF1E293B) else Color(0xFF131C2E),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (isSel) eqIntensityColor(q.maxIntensity) else Color(0xFF1E293B)),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                    selectedQuake = q
+                                },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    EqIntensityBox(q.maxIntensity, size = 40)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            q.epicenter,
+                                            color = onBg,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(q.timeText, color = subOnBg, style = MaterialTheme.typography.labelSmall, softWrap = false, maxLines = 1)
+                                            Text("M${q.magnitude}", color = Color(0xFF38BDF8), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
+                                            q.depthKm?.let {
+                                                Text("深さ${it}km", color = subOnBg, style = MaterialTheme.typography.labelSmall, softWrap = false, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 気象警報・注意報一覧
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (bundle.warnings.isEmpty()) {
+                            item {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                                    Text("現在、全国に発表中の警報・注意報はありません", color = subOnBg)
+                                }
+                            }
+                        } else {
+                            items(bundle.warnings, key = { it.areaName }) { w ->
+                                val isSel = selectedClass10 != null && w.class10Codes.contains(selectedClass10)
+                                val lvlColor = jmaWarningColor(w.maxLevel)
+                                Surface(
+                                    color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(if (isSel) 2.dp else 1.dp, if (isSel) lvlColor else MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                        val code = w.class10Codes.firstOrNull()
+                                        selectedClass10 = code
+                                        val poly = polygons.firstOrNull { it.code == code }
+                                        if (poly != null) {
+                                            centerLat = poly.centerLat
+                                            centerLon = poly.centerLon
+                                            zoom = 7.2f
+                                        } else if (w.lat != null && w.lon != null) {
+                                            centerLat = w.lat
+                                            centerLon = w.lon
+                                            zoom = 7.0f
+                                        }
+                                    },
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        QuakeIntensityChip(q.maxIntensity)
-                                        Column(Modifier.weight(1f)) {
-                                            Text(q.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                            val depthStr = q.depthKm?.let { " · 深さ約${it}km" } ?: ""
-                                            Text("${q.timeText} · M${q.magnitude}$depthStr", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            if (bundle.warnings.isEmpty()) {
-                                item {
-                                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                        Text("現在、発表中の警報・注意報はありません", color = cs.onSurfaceVariant)
-                                    }
-                                }
-                            } else {
-                                items(bundle.warnings, key = { it.areaName }) { pref ->
-                                    val isSel = pref.areaName == selectedWarning?.areaName
-                                    val levelColor = warningColor(pref.maxLevel)
-                                    ElevatedCard(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .then(if (isSel) Modifier.border(2.dp, levelColor, RoundedCornerShape(12.dp)) else Modifier)
-                                            .clickable {
-                                                selectedWarning = pref
-                                                focusOn(pref.lat, pref.lon, 7.0f)
-                                            },
-                                    ) {
-                                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(pref.areaName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            Text(pref.alerts.joinToString("・") { it.name }, style = MaterialTheme.typography.bodySmall, color = levelColor)
+                                        Box(
+                                            Modifier
+                                                .size(14.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(lvlColor)
+                                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(3.dp))
+                                        )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(w.areaName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Row(
+                                                Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                w.alerts.forEach { al ->
+                                                    val c = jmaWarningColor(al.level)
+                                                    val fg = if (al.level == 2) Color(0xFF111827) else Color.White
+                                                    Surface(color = c, shape = RoundedCornerShape(6.dp)) {
+                                                        Text(
+                                                            al.name,
+                                                            color = fg,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            softWrap = false,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -260,167 +523,271 @@ fun DisasterMapDialog(
     }
 }
 
-private fun quakeColor(intensity: String): Color = when {
-    intensity.startsWith("6") || intensity.startsWith("7") -> Color(0xFFB71C1C)
-    intensity.startsWith("5") -> Color(0xFFD84315)
-    intensity.startsWith("4") -> Color(0xFFEF6C00)
-    intensity.startsWith("3") -> Color(0xFFF9A825)
-    else -> Color(0xFF1565C0)
-}
-
-private fun warningColor(level: Int): Color = when {
-    level >= 5 -> Color(0xFF6A1B9A)
-    level >= 3 -> Color(0xFFC62828)
-    else -> Color(0xFFEF6C00)
-}
-
 @Composable
-private fun QuakeIntensityChip(intensity: String) {
-    Surface(color = quakeColor(intensity), shape = RoundedCornerShape(8.dp)) {
-        Text(
-            "震度$intensity",
-            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-        )
-    }
-}
-
-@Composable
-private fun DisasterInteractiveMap(
-    mode: DisasterMapMode,
-    quakes: List<QuakeItem>,
-    warnings: List<PrefWarning>,
-    selectedQuake: QuakeItem?,
-    selectedWarning: PrefWarning?,
-    centerWorldX: Double,
-    centerWorldY: Double,
-    zoomFloat: Float,
-    onTransform: (Double, Double, Float) -> Unit,
-    onSelectQuake: (QuakeItem) -> Unit,
-    onSelectWarning: (PrefWarning) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val density = LocalDensity.current
-    val baseTileDp = 176.dp
-    val z = floor(zoomFloat).toInt().coerceIn(5, 11)
-    val scale = 2.0.pow((zoomFloat - z).toDouble()).toFloat()
-
-    BoxWithConstraints(
-        modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFFE3ECF5))
-            .pointerInput(Unit) {
-                val baseTilePx = with(density) { baseTileDp.toPx() }
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    val nextZoom = (zoomFloat + (ln(gestureZoom.toDouble()) / ln(2.0)).toFloat()).coerceIn(5.0f, 11.0f)
-                    val worldPx = baseTilePx * 2.0.pow(nextZoom.toDouble())
-                    val nx = (centerWorldX - pan.x / worldPx).coerceIn(0.65, 0.96)
-                    val ny = (centerWorldY - pan.y / worldPx).coerceIn(0.25, 0.55)
-                    onTransform(nx, ny, nextZoom)
-                }
-            }
+private fun EqSelectedSummaryCard(q: QuakeItem, detail: QuakeDetail?, loading: Boolean) {
+    val c = eqIntensityColor(q.maxIntensity)
+    val tsunami = detail?.tsunamiText
+    val tsunamiSafe = tsunami != null && tsunami.contains("心配はありません")
+    Surface(
+        color = Color(0xFF151F32),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.5.dp, c.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        val baseTilePx = with(density) { baseTileDp.toPx() }
-        val effTilePx = baseTilePx * scale
-        val effTileDp = with(density) { effTilePx.toDp() }
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
-        val nTiles = 1 shl z
-        val left = centerWorldX * nTiles * effTilePx - wPx / 2.0
-        val top = centerWorldY * nTiles * effTilePx - hPx / 2.0
-        val xs = floor(left / effTilePx).toInt()..floor((left + wPx) / effTilePx).toInt()
-        val ys = floor(top / effTilePx).toInt()..floor((top + hPx) / effTilePx).toInt()
-
-        xs.forEach { x ->
-            ys.forEach { y ->
-                val off = IntOffset((x * effTilePx - left).roundToInt(), (y * effTilePx - top).roundToInt())
-                val url = "https://cyberjapandata.gsi.go.jp/xyz/pale/$z/$x/$y.png"
-                key(z, x, y) {
-                    var bmp by remember { mutableStateOf(DisasterTileCache.peek(url)) }
-                    LaunchedEffect(url) { bmp = DisasterTileCache.get(url) }
-                    bmp?.let {
-                        Image(it, null, Modifier.offset { off }.size(effTileDp), contentScale = ContentScale.FillBounds)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                EqIntensityBox(q.maxIntensity, size = 54)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(q.epicenter, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(q.timeText, color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelMedium, softWrap = false, maxLines = 1)
+                        Text("M${q.magnitude}", color = Color(0xFF38BDF8), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
+                        q.depthKm?.let {
+                            Text("深さ約${it}km", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.labelMedium, softWrap = false, maxLines = 1)
+                        }
                     }
                 }
             }
-        }
-
-        if (mode == DisasterMapMode.QUAKE) {
-            // 選択震源の同心円リング
-            selectedQuake?.let { q ->
-                if (q.lat != null && q.lon != null) {
-                    val px = (TileMath.x(q.lon, 0) * nTiles * effTilePx - left).toFloat()
-                    val py = (TileMath.y(q.lat, 0) * nTiles * effTilePx - top).toFloat()
-                    val col = quakeColor(q.maxIntensity)
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawCircle(col.copy(alpha = 0.14f), radius = 48.dp.toPx(), center = Offset(px, py))
-                        drawCircle(col.copy(alpha = 0.35f), radius = 48.dp.toPx(), center = Offset(px, py), style = Stroke(2.dp.toPx()))
-                        drawCircle(col.copy(alpha = 0.25f), radius = 24.dp.toPx(), center = Offset(px, py))
-                    }
+            if (loading) {
+                Text("各地の震度詳細を取得中…", color = Color(0xFF94A3B8), style = MaterialTheme.typography.labelSmall)
+            } else if (tsunami != null) {
+                Surface(
+                    color = if (tsunamiSafe) Color(0xFF0F3D3E) else Color(0xFF7F1D1D),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        tsunami,
+                        color = if (tsunamiSafe) Color(0xFF5EEAD4) else Color(0xFFFCA5A5),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             }
-            // 直近の震源ピン
-            quakes.reversed().forEach { q ->
-                if (q.lat != null && q.lon != null) {
-                    val px = (TileMath.x(q.lon, 0) * nTiles * effTilePx - left).roundToInt()
-                    val py = (TileMath.y(q.lat, 0) * nTiles * effTilePx - top).roundToInt()
-                    val isSel = q.id == selectedQuake?.id
-                    val sizeDp = if (isSel) 26.dp else 18.dp
-                    val half = with(density) { (sizeDp / 2).toPx().roundToInt() }
-                    Box(
-                        Modifier
-                            .offset { IntOffset(px - half, py - half) }
-                            .size(sizeDp)
-                            .clip(CircleShape)
-                            .background(quakeColor(q.maxIntensity))
-                            .border(2.dp, Color.White, CircleShape)
-                            .clickable { onSelectQuake(q) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(q.maxIntensity, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        } else {
-            // 全国各地の警報ピン
-            warnings.forEach { pref ->
-                if (pref.lat != null && pref.lon != null) {
-                    val px = (TileMath.x(pref.lon, 0) * nTiles * effTilePx - left).roundToInt()
-                    val py = (TileMath.y(pref.lat, 0) * nTiles * effTilePx - top).roundToInt()
-                    val isSel = pref.areaName == selectedWarning?.areaName
-                    val sizeDp = if (isSel) 24.dp else 16.dp
-                    val half = with(density) { (sizeDp / 2).toPx().roundToInt() }
-                    Box(
-                        Modifier
-                            .offset { IntOffset(px - half, py - half) }
-                            .size(sizeDp)
-                            .clip(CircleShape)
-                            .background(warningColor(pref.maxLevel))
-                            .border(2.dp, Color.White, CircleShape)
-                            .clickable { onSelectWarning(pref) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("${pref.alerts.size}", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-
-        // 右下ズームボタン
-        Column(
-            Modifier.align(Alignment.BottomEnd).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            FilledTonalIconButton(
-                onClick = { onTransform(centerWorldX, centerWorldY, (zoomFloat + 1f).coerceAtMost(11f)) },
-                modifier = Modifier.size(34.dp),
-            ) { Icon(Icons.Filled.Add, "拡大", Modifier.size(16.dp)) }
-            FilledTonalIconButton(
-                onClick = { onTransform(centerWorldX, centerWorldY, (zoomFloat - 1f).coerceAtLeast(5f)) },
-                modifier = Modifier.size(34.dp),
-            ) { Icon(Icons.Filled.Remove, "縮小", Modifier.size(16.dp)) }
         }
     }
+}
+
+@Composable
+private fun EqIntensityBox(raw: String, size: Int) {
+    val label = DisasterRepository.formatIntensityLabel(raw)
+    val bg = eqIntensityColor(label)
+    val fg = eqIntensityTextColor(label)
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (size >= 48) {
+                Text("最大震度", color = fg.copy(alpha = 0.85f), fontSize = 9.sp, lineHeight = 10.sp, softWrap = false, maxLines = 1)
+            }
+            Text(
+                label,
+                color = fg,
+                fontSize = if (size >= 48) 20.sp else 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MapCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (dark) Color(0xFF1E293B).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.94f),
+        shadowElevation = 3.dp,
+        modifier = Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, desc, tint = if (dark) Color.White else Color(0xFF0F172A), modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun JmaWarningLegendOverlay(modifier: Modifier = Modifier) {
+    val rows = listOf(
+        Color(0xFF0C000C) to "レベル5 特別警報",
+        Color(0xFFAA00AA) to "レベル4 危険警報",
+        Color(0xFFFF2800) to "レベル3 警報",
+        Color(0xFFF2E700) to "レベル2 注意報",
+        Color(0xFFC8CED6) to "発表なし",
+    )
+    Surface(
+        color = Color.White.copy(alpha = 0.93f),
+        shape = RoundedCornerShape(8.dp),
+        shadowElevation = 3.dp,
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            rows.forEach { (col, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(10.dp).background(col).border(0.5.dp, Color(0xFF334155)))
+                    Text(label, fontSize = 9.sp, lineHeight = 11.sp, color = Color(0xFF111827), fontWeight = FontWeight.Medium, softWrap = false, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EqLegendOverlay(modifier: Modifier = Modifier) {
+    val items = listOf("1", "2", "3", "4", "5弱", "5強", "6弱", "6強", "7")
+    Surface(
+        color = Color(0xFF0F172A).copy(alpha = 0.90f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, Color(0xFF334155)),
+        modifier = modifier,
+    ) {
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            items.forEach { s ->
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(eqIntensityColor(s))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Text(s, fontSize = 8.sp, color = eqIntensityTextColor(s), fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JmaChoroplethCanvas(
+    polygons: List<JmaRegionPoly>,
+    mode: DisasterMapMode,
+    bundle: DisasterBundle,
+    selectedQuake: QuakeItem?,
+    quakeDetail: QuakeDetail?,
+    selectedClass10: String?,
+    centerLat: Double,
+    centerLon: Double,
+    zoom: Float,
+    onPanZoom: (Double, Double, Float) -> Unit,
+    onSelectPolygon: (String) -> Unit,
+) {
+    val isQuake = mode == DisasterMapMode.QUAKE
+    val borderStrokeColor = if (isQuake) Color(0xFF475569) else Color(0xFF334155)
+    val defaultFillColor = if (isQuake) Color(0xFF1E293B) else Color(0xFFC8CED6)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(centerLat, centerLon, zoom) {
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    val worldPx = 256.0 * 2.0.pow(zoom.toDouble())
+                    val dLon = -pan.x / worldPx * 360.0
+                    val dLat = pan.y / worldPx * 360.0 * cos(Math.toRadians(centerLat))
+                    onPanZoom(dLat, dLon, gestureZoom)
+                }
+            }
+            .pointerInput(polygons, centerLat, centerLon, zoom) {
+                detectTapGestures { tap ->
+                    if (polygons.isEmpty()) return@detectTapGestures
+                    val w = size.width.toDouble()
+                    val h = size.height.toDouble()
+                    val cx = mercX(centerLon, zoom.toDouble())
+                    val cy = mercY(centerLat, zoom.toDouble())
+                    // Find closest polygon center within tap threshold
+                    val hit = polygons.minByOrNull { p ->
+                        val px = w / 2.0 + (mercX(p.centerLon, zoom.toDouble()) - cx)
+                        val py = h / 2.0 + (mercY(p.centerLat, zoom.toDouble()) - cy)
+                        val dx = px - tap.x
+                        val dy = py - tap.y
+                        dx * dx + dy * dy
+                    }
+                    if (hit != null) onSelectPolygon(hit.code)
+                }
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width.toDouble()
+            val h = size.height.toDouble()
+            val z = zoom.toDouble()
+            val cx = mercX(centerLon, z)
+            val cy = mercY(centerLat, z)
+
+            fun toScreen(lon: Double, lat: Double): Offset {
+                val sx = (w / 2.0 + (mercX(lon, z) - cx)).toFloat()
+                val sy = (h / 2.0 + (mercY(lat, z) - cy)).toFloat()
+                return Offset(sx, sy)
+            }
+
+            val areaIntensities = quakeDetail?.areaIntensities.orEmpty()
+
+            // 1. 全153区域ポリゴンを塗り分け描画
+            polygons.forEach { poly ->
+                val fill = if (isQuake) {
+                    val inten = areaIntensities[poly.code]
+                    if (inten != null) eqIntensityColor(inten) else defaultFillColor
+                } else {
+                    val cw = bundle.warningsByClass10[poly.code]
+                    if (cw != null) jmaWarningColor(cw.maxLevel) else defaultFillColor
+                }
+
+                val isSelected = !isQuake && poly.code == selectedClass10
+                val path = Path()
+                poly.rings.forEach { ring ->
+                    if (ring.size < 3) return@forEach
+                    val first = toScreen(ring[0].first, ring[0].second)
+                    path.moveTo(first.x, first.y)
+                    for (i in 1 until ring.size) {
+                        val pt = toScreen(ring[i].first, ring[i].second)
+                        path.lineTo(pt.x, pt.y)
+                    }
+                    path.close()
+                }
+                drawPath(path, color = fill, style = Fill)
+                drawPath(
+                    path,
+                    color = if (isSelected) Color(0xFF0EA5E9) else borderStrokeColor,
+                    style = Stroke(
+                        width = if (isSelected) 2.5.dp.toPx() else 0.75.dp.toPx(),
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            }
+
+            // 2. 地震モード：EQMonitor風の赤い「×」震源マーカーを描画
+            if (isQuake) {
+                selectedQuake?.let { q ->
+                    if (q.lat != null && q.lon != null) {
+                        val pt = toScreen(q.lon, q.lat)
+                        val arm = 10.dp.toPx()
+                        // Subtle seismic pulse rings
+                        val ringColor = eqIntensityColor(q.maxIntensity)
+                        drawCircle(ringColor.copy(alpha = 0.22f), radius = 38.dp.toPx(), center = pt)
+                        drawCircle(ringColor.copy(alpha = 0.55f), radius = 38.dp.toPx(), center = pt, style = Stroke(1.5.dp.toPx()))
+                        // White outline X
+                        drawLine(Color.White, Offset(pt.x - arm, pt.y - arm), Offset(pt.x + arm, pt.y + arm), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color.White, Offset(pt.x + arm, pt.y - arm), Offset(pt.x - arm, pt.y + arm), strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
+                        // Red X
+                        drawLine(Color(0xFFFF2800), Offset(pt.x - arm, pt.y - arm), Offset(pt.x + arm, pt.y + arm), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color(0xFFFF2800), Offset(pt.x + arm, pt.y - arm), Offset(pt.x - arm, pt.y + arm), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun mercX(lon: Double, zoom: Double): Double =
+    ((lon + 180.0) / 360.0) * 256.0 * 2.0.pow(zoom)
+
+private fun mercY(lat: Double, zoom: Double): Double {
+    val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+    return ((1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0) * 256.0 * 2.0.pow(zoom)
 }

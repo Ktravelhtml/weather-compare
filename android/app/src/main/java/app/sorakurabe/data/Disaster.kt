@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.OffsetDateTime
+import kotlin.math.abs
 
 data class QuakeItem(
     val id: String,
@@ -21,6 +22,32 @@ data class QuakeItem(
     val lat: Double? = null,
     val lon: Double? = null,
     val depthKm: Int? = null,
+    val jsonFile: String? = null,
+)
+
+data class QuakeCityIntensity(
+    val name: String,
+    val maxInt: String,
+)
+
+data class QuakePrefIntensity(
+    val prefName: String,
+    val maxInt: String,
+    val cities: List<QuakeCityIntensity>,
+)
+
+data class QuakeDetail(
+    val tsunamiText: String?,
+    val areaIntensities: Map<String, String>, // class10s code -> maxInt ("1".."7")
+    val prefIntensities: List<QuakePrefIntensity>,
+)
+
+data class Class10Warning(
+    val code: String,
+    val areaName: String,
+    val prefName: String,
+    val alerts: List<Alert>,
+    val maxLevel: Int,
 )
 
 data class PrefWarning(
@@ -29,11 +56,22 @@ data class PrefWarning(
     val maxLevel: Int,
     val lat: Double? = null,
     val lon: Double? = null,
+    val class10Codes: List<String> = emptyList(),
+)
+
+/** 気象庁公式 class10s GeoJSON の1区域（全国153区域） */
+data class JmaRegionPoly(
+    val code: String,
+    val name: String,
+    val rings: List<List<Pair<Double, Double>>>, // list of rings, each ring is list of (lon, lat)
+    val centerLat: Double,
+    val centerLon: Double,
 )
 
 data class DisasterBundle(
     val quakes: List<QuakeItem>,
     val warnings: List<PrefWarning>,
+    val warningsByClass10: Map<String, Class10Warning> = emptyMap(),
     val fetchedAt: Long,
 )
 
@@ -41,17 +79,20 @@ object DisasterRepository {
     const val TTL_MS = 5 * 60 * 1000L
     const val YAHOO_QUAKE_URL = "https://typhoon.yahoo.co.jp/weather/jp/earthquake/list/"
     const val YAHOO_WARN_URL = "https://typhoon.yahoo.co.jp/weather/jp/warn/"
+    const val JMA_WARN_MAP_URL = "https://www.jma.go.jp/bosai/map.html#5/36.0/137.5/&elem=all&contents=warning"
 
     private val mutex = Mutex()
     private var cached: DisasterBundle? = null
     private var areaJsonCache: JSONObject? = null
+    private var geoJsonCache: List<JmaRegionPoly>? = null
+    private val quakeDetailCache = HashMap<String, QuakeDetail>()
 
     private suspend fun getText(url: String): String = withContext(Dispatchers.IO) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "SoraKurabe/4.7 (Android)")
+            setRequestProperty("User-Agent", "SoraKurabe/4.9 (Android)")
         }
         try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
@@ -61,24 +102,220 @@ object DisasterRepository {
         }
     }
 
+    private suspend fun getAreaJson(): JSONObject {
+        areaJsonCache?.let { return it }
+        return JSONObject(getText("https://www.jma.go.jp/bosai/common/const/area.json")).also {
+            areaJsonCache = it
+        }
+    }
+
+    /** 気象庁公式 class10s.json（289KB・全国153区域のポリゴン）を取得してキャッシュ */
+    suspend fun loadRegionPolygons(): List<JmaRegionPoly> {
+        geoJsonCache?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val raw = getText("https://www.jma.go.jp/bosai/common/const/geojson/class10s.json")
+            val root = JSONObject(raw)
+            val features = root.optJSONArray("features") ?: JSONArray()
+            val result = ArrayList<JmaRegionPoly>(features.length())
+            for (i in 0 until features.length()) {
+                val f = features.optJSONObject(i) ?: continue
+                val props = f.optJSONObject("properties") ?: continue
+                val code = props.optString("code")
+                val name = props.optString("name")
+                val geom = f.optJSONObject("geometry") ?: continue
+                val type = geom.optString("type")
+                val coords = geom.optJSONArray("coordinates") ?: continue
+
+                val rings = ArrayList<List<Pair<Double, Double>>>()
+                var minLat = Double.MAX_VALUE
+                var maxLat = -Double.MAX_VALUE
+                var minLon = Double.MAX_VALUE
+                var maxLon = -Double.MAX_VALUE
+
+                fun parseRing(ringArr: JSONArray) {
+                    val pts = ArrayList<Pair<Double, Double>>(ringArr.length())
+                    for (k in 0 until ringArr.length()) {
+                        val pt = ringArr.optJSONArray(k) ?: continue
+                        val lon = pt.optDouble(0, Double.NaN)
+                        val lat = pt.optDouble(1, Double.NaN)
+                        if (lon.isNaN() || lat.isNaN()) continue
+                        pts.add(lon to lat)
+                        if (lat < minLat) minLat = lat
+                        if (lat > maxLat) maxLat = lat
+                        if (lon < minLon) minLon = lon
+                        if (lon > maxLon) maxLon = lon
+                    }
+                    if (pts.size >= 3) rings.add(pts)
+                }
+
+                if (type == "MultiPolygon") {
+                    for (p in 0 until coords.length()) {
+                        val poly = coords.optJSONArray(p) ?: continue
+                        val outer = poly.optJSONArray(0) ?: continue
+                        parseRing(outer)
+                    }
+                } else if (type == "Polygon") {
+                    val outer = coords.optJSONArray(0)
+                    if (outer != null) parseRing(outer)
+                }
+
+                if (rings.isNotEmpty() && minLat < maxLat) {
+                    result.add(
+                        JmaRegionPoly(
+                            code = code,
+                            name = name,
+                            rings = rings,
+                            centerLat = (minLat + maxLat) / 2.0,
+                            centerLon = (minLon + maxLon) / 2.0,
+                        )
+                    )
+                }
+            }
+            geoJsonCache = result
+            result
+        }
+    }
+
     suspend fun load(force: Boolean = false): DisasterBundle = mutex.withLock {
         val now = System.currentTimeMillis()
         cached?.let { hit ->
             if (!force && now - hit.fetchedAt < TTL_MS) return@withLock hit
         }
 
-        val (quakes, warnings) = coroutineScope {
+        val (quakes, warnPair) = coroutineScope {
             val qJob = async { runCatching { fetchQuakes() }.getOrDefault(emptyList()) }
-            val wJob = async { runCatching { fetchWarnings() }.getOrDefault(emptyList()) }
+            val wJob = async { runCatching { fetchWarnings() }.getOrDefault(emptyList<PrefWarning>() to emptyMap<String, Class10Warning>()) }
             qJob.await() to wJob.await()
         }
 
-        val bundle = DisasterBundle(quakes = quakes, warnings = warnings, fetchedAt = System.currentTimeMillis())
+        val bundle = DisasterBundle(
+            quakes = quakes,
+            warnings = warnPair.first,
+            warningsByClass10 = warnPair.second,
+            fetchedAt = System.currentTimeMillis(),
+        )
         cached = bundle
         bundle
     }
 
-    private val codRx = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:-(\d+))?""")
+    /** 気象庁の個別地震詳細JSONを取得し、class10s単位の震度マップと市区町村別震度を生成 */
+    suspend fun loadQuakeDetail(jsonFile: String): QuakeDetail? {
+        quakeDetailCache[jsonFile]?.let { return it }
+        return runCatching {
+            val area = getAreaJson()
+            val c20 = area.optJSONObject("class20s") ?: JSONObject()
+            val c15 = area.optJSONObject("class15s") ?: JSONObject()
+            val c10 = area.optJSONObject("class10s") ?: JSONObject()
+
+            val root = JSONObject(getText("https://www.jma.go.jp/bosai/quake/data/$jsonFile"))
+            val body = root.optJSONObject("Body") ?: return null
+            val tsunami = body.optJSONObject("Comments")
+                ?.optJSONObject("ForecastComment")
+                ?.optString("Text")
+                ?.trim()
+                ?.ifEmpty { null }
+
+            val obs = body.optJSONObject("Intensity")?.optJSONObject("Observation")
+            val prefsArr = obs?.optJSONArray("Pref") ?: JSONArray()
+
+            val areaMax = HashMap<String, String>()
+            val prefList = ArrayList<QuakePrefIntensity>()
+
+            fun updateMax(code: String, intensity: String) {
+                val prev = areaMax[code]
+                if (prev == null || intensityRank(intensity) > intensityRank(prev)) {
+                    areaMax[code] = intensity
+                }
+            }
+
+            // class10s の名前→コード引き（フォールバック用）
+            val nameToC10 = HashMap<String, String>()
+            val c10Keys = c10.keys()
+            while (c10Keys.hasNext()) {
+                val k = c10Keys.next()
+                val n = c10.optJSONObject(k)?.optString("name").orEmpty()
+                if (n.isNotEmpty()) nameToC10[n] = k
+            }
+
+            for (i in 0 until prefsArr.length()) {
+                val pObj = prefsArr.optJSONObject(i) ?: continue
+                val prefName = pObj.optString("Name")
+                val prefMax = pObj.optString("MaxInt")
+                val areasArr = pObj.optJSONArray("Area") ?: JSONArray()
+                val citiesOut = ArrayList<QuakeCityIntensity>()
+
+                for (j in 0 until areasArr.length()) {
+                    val aObj = areasArr.optJSONObject(j) ?: continue
+                    val areaName = aObj.optString("Name")
+                    val areaInt = aObj.optString("MaxInt")
+                    val citiesArr = aObj.optJSONArray("City") ?: JSONArray()
+                    var matchedAnyC10 = false
+
+                    for (k in 0 until citiesArr.length()) {
+                        val ciObj = citiesArr.optJSONObject(k) ?: continue
+                        val ciName = ciObj.optString("Name")
+                        val ciCode = ciObj.optString("Code")
+                        val ciInt = ciObj.optString("MaxInt").ifEmpty { areaInt }
+                        if (ciName.isNotEmpty()) {
+                            citiesOut.add(QuakeCityIntensity(ciName, ciInt))
+                        }
+                        // class20s -> class15s -> class10s
+                        val p15 = c20.optJSONObject(ciCode)?.optString("parent").orEmpty()
+                        val p10 = c15.optJSONObject(p15)?.optString("parent").orEmpty()
+                        if (p10.isNotEmpty()) {
+                            updateMax(p10, ciInt)
+                            matchedAnyC10 = true
+                        }
+                    }
+
+                    if (!matchedAnyC10 && areaName.isNotEmpty()) {
+                        nameToC10.entries.firstOrNull { (kName, _) ->
+                            areaName.contains(kName.removeSuffix("地方")) || kName.contains(areaName)
+                        }?.let { (_, code) -> updateMax(code, areaInt) }
+                    }
+                }
+
+                if (prefName.isNotEmpty()) {
+                    prefList.add(
+                        QuakePrefIntensity(
+                            prefName = prefName,
+                            maxInt = prefMax,
+                            cities = citiesOut.sortedByDescending { intensityRank(it.maxInt) },
+                        )
+                    )
+                }
+            }
+
+            QuakeDetail(
+                tsunamiText = tsunami,
+                areaIntensities = areaMax,
+                prefIntensities = prefList.sortedByDescending { intensityRank(it.maxInt) },
+            ).also { quakeDetailCache[jsonFile] = it }
+        }.getOrNull()
+    }
+
+    fun intensityRank(s: String): Int = when (s) {
+        "7" -> 9
+        "6+", "6強" -> 8
+        "6-", "6弱" -> 7
+        "5+", "5強" -> 6
+        "5-", "5弱" -> 5
+        "4" -> 4
+        "3" -> 3
+        "2" -> 2
+        "1" -> 1
+        else -> 0
+    }
+
+    fun formatIntensityLabel(s: String): String = when (s) {
+        "5-" -> "5弱"
+        "5+" -> "5強"
+        "6-" -> "6弱"
+        "6+" -> "6強"
+        else -> s
+    }
+
+    private val codRx = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:([+-]\d+))?""")
 
     private val regionCoords: List<Pair<String, Pair<Double, Double>>> = listOf(
         "宗谷" to (45.41 to 141.67), "上川" to (43.77 to 142.36), "網走" to (44.02 to 144.27),
@@ -127,31 +364,34 @@ object DisasterRepository {
             val cm = codRx.find(cod)
             val lat = cm?.groupValues?.get(1)?.toDoubleOrNull()
             val lon = cm?.groupValues?.get(2)?.toDoubleOrNull()
-            val depthKm = cm?.groupValues?.get(3)?.toIntOrNull()?.let { it / 1000 }
+            val depthKm = cm?.groupValues?.get(3)?.toIntOrNull()?.let { abs(it) / 1000 }
+            val jsonFile = o.optString("json").trim().ifEmpty { null }
             out += QuakeItem(
                 id = eid.ifEmpty { "$i" },
                 timeText = timeText,
                 epicenter = epi.ifEmpty { "震源調査中" },
-                maxIntensity = maxi.ifEmpty { "—" },
+                maxIntensity = formatIntensityLabel(maxi.ifEmpty { "—" }),
                 magnitude = mag,
                 lat = lat,
                 lon = lon,
                 depthKm = depthKm,
+                jsonFile = jsonFile,
             )
-            if (out.size >= 12) break
+            if (out.size >= 15) break
         }
         return out
     }
 
-    private suspend fun fetchWarnings(): List<PrefWarning> {
-        val area = areaJsonCache ?: JSONObject(getText("https://www.jma.go.jp/bosai/common/const/area.json")).also {
-            areaJsonCache = it
-        }
+    private suspend fun fetchWarnings(): Pair<List<PrefWarning>, Map<String, Class10Warning>> {
+        val area = getAreaJson()
         val c10 = area.optJSONObject("class10s") ?: JSONObject()
         val offices = area.optJSONObject("offices") ?: JSONObject()
         val arr = JSONArray(getText("https://www.jma.go.jp/bosai/warning/data/warning/map.json"))
 
-        val byArea = LinkedHashMap<String, LinkedHashSet<Alert>>()
+        val byPref = LinkedHashMap<String, LinkedHashSet<Alert>>()
+        val prefCodes = LinkedHashMap<String, LinkedHashSet<String>>()
+        val byC10 = LinkedHashMap<String, Pair<Pair<String, String>, LinkedHashSet<Alert>>>()
+
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val types = o.optJSONArray("areaTypes") ?: continue
@@ -159,9 +399,11 @@ object DisasterRepository {
             for (j in 0 until areas.length()) {
                 val a = areas.optJSONObject(j) ?: continue
                 val areaCode = a.optString("code")
-                val parent = c10.optJSONObject(areaCode)?.optString("parent").orEmpty()
-                val name = offices.optJSONObject(parent)?.optString("name").orEmpty()
-                    .ifEmpty { c10.optJSONObject(areaCode)?.optString("name").orEmpty() }
+                val c10Obj = c10.optJSONObject(areaCode)
+                val areaName = c10Obj?.optString("name").orEmpty()
+                val parent = c10Obj?.optString("parent").orEmpty()
+                val prefName = offices.optJSONObject(parent)?.optString("name").orEmpty()
+                    .ifEmpty { areaName }
                     .ifEmpty { continue }
                 val ws = a.optJSONArray("warnings") ?: continue
                 for (k in 0 until ws.length()) {
@@ -169,12 +411,25 @@ object DisasterRepository {
                     val status = w.optString("status")
                     if (status.isEmpty() || status == "解除" || status == "発表警報・注意報はなし") continue
                     val alert = AlertCodes.of(w.optString("code")) ?: continue
-                    byArea.getOrPut(name) { LinkedHashSet() }.add(alert)
+                    byPref.getOrPut(prefName) { LinkedHashSet() }.add(alert)
+                    prefCodes.getOrPut(prefName) { LinkedHashSet() }.add(areaCode)
+                    byC10.getOrPut(areaCode) { (areaName.ifEmpty { prefName } to prefName) to LinkedHashSet() }.second.add(alert)
                 }
             }
         }
 
-        return byArea.entries.map { (name, set) ->
+        val c10Map = byC10.mapValues { (code, pair) ->
+            val sorted = pair.second.sortedByDescending { it.level }
+            Class10Warning(
+                code = code,
+                areaName = pair.first.first,
+                prefName = pair.first.second,
+                alerts = sorted,
+                maxLevel = sorted.firstOrNull()?.level ?: 2,
+            )
+        }
+
+        val prefList = byPref.entries.map { (name, set) ->
             val sorted = set.sortedByDescending { it.level }
             val coord = coordForArea(name)
             PrefWarning(
@@ -183,7 +438,10 @@ object DisasterRepository {
                 maxLevel = sorted.firstOrNull()?.level ?: 2,
                 lat = coord?.first,
                 lon = coord?.second,
+                class10Codes = prefCodes[name]?.toList().orEmpty(),
             )
         }.sortedWith(compareByDescending<PrefWarning> { it.maxLevel }.thenByDescending { it.alerts.size })
+
+        return prefList to c10Map
     }
 }

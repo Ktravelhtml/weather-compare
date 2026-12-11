@@ -403,7 +403,7 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
             modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
         ) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(frame.time.format(HHMM), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(frame.time.format(HHMM), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     when {
@@ -412,6 +412,8 @@ private fun RadarMap(n: Nowcast, index: Int, city: City, zoomPreset: Zoom, onZoo
                         else -> "実況"
                     },
                     style = MaterialTheme.typography.labelMedium,
+                    softWrap = false,
+                    maxLines = 1,
                     color = if (frame.forecast) cs.onTertiaryContainer else cs.onSurfaceVariant,
                 )
             }
@@ -524,7 +526,7 @@ internal fun RainChart(points: List<RainPoint>, nowIndex: Int, selected: Int, on
                 val isNow = i == nowIndex
                 if (!isNow && (p.time.minute % 15 != 0 || kotlin.math.abs(i - nowIndex) < 2)) return@forEachIndexed
                 val text = if (isNow) "今" else p.time.format(HHMM)
-                val layout = measurer.measure(text, if (isNow) nowStyle else labelStyle)
+                val layout = measurer.measure(text, if (isNow) nowStyle else labelStyle, softWrap = false, maxLines = 1)
                 val x = (slot * i + slot / 2 - layout.size.width / 2).coerceIn(0f, size.width - layout.size.width)
                 drawText(layout, topLeft = Offset(x, chartH + 6.dp.toPx()))
             }

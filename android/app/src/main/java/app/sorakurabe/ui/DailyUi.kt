@@ -262,7 +262,9 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
                         },
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
                         color = when (r) { is DryResult.Dry -> cs.onSurface; is DryResult.Rain -> wx.rain; else -> cs.onSurfaceVariant },
-                        modifier = Modifier.widthIn(min = 92.dp),
+                        softWrap = false,
+                        maxLines = 1,
+                        modifier = Modifier.widthIn(min = 96.dp),
                     )
                 }
                 // 乾かない・雨のときは補足（干したままならいつ乾くか など）

@@ -9,6 +9,34 @@ public struct QuakeItem: Identifiable, Sendable, Hashable {
     public let lat: Double?
     public let lon: Double?
     public let depthKm: Int?
+    public let jsonFile: String?
+}
+
+public struct QuakeCityIntensity: Identifiable, Sendable, Hashable {
+    public var id: String { "\(name)_\(maxInt)" }
+    public let name: String
+    public let maxInt: String
+}
+
+public struct QuakePrefIntensity: Identifiable, Sendable, Hashable {
+    public var id: String { prefName }
+    public let prefName: String
+    public let maxInt: String
+    public let cities: [QuakeCityIntensity]
+}
+
+public struct QuakeDetail: Sendable, Hashable {
+    public let tsunamiText: String?
+    public let areaIntensities: [String: String] // class10s code -> maxInt
+    public let prefIntensities: [QuakePrefIntensity]
+}
+
+public struct Class10Warning: Sendable, Hashable {
+    public let code: String
+    public let areaName: String
+    public let prefName: String
+    public let alerts: [WeatherAlert]
+    public let maxLevel: Int
 }
 
 public struct PrefWarning: Identifiable, Sendable, Hashable {
@@ -18,11 +46,27 @@ public struct PrefWarning: Identifiable, Sendable, Hashable {
     public let maxLevel: Int
     public let lat: Double?
     public let lon: Double?
+    public let class10Codes: [String]
+}
+
+public struct GeoPoint: Sendable, Hashable {
+    public let lon: Double
+    public let lat: Double
+}
+
+public struct JmaRegionPoly: Identifiable, Sendable, Hashable {
+    public var id: String { code }
+    public let code: String
+    public let name: String
+    public let rings: [[GeoPoint]]
+    public let centerLat: Double
+    public let centerLon: Double
 }
 
 public struct DisasterBundle: Sendable, Hashable {
     public let quakes: [QuakeItem]
     public let warnings: [PrefWarning]
+    public let warningsByClass10: [String: Class10Warning]
     public let fetchedAt: Date
 }
 
@@ -32,6 +76,8 @@ actor DisasterCache {
 
     private var cached: DisasterBundle? = nil
     private var areaData: Data? = nil
+    private var geoPolys: [JmaRegionPoly]? = nil
+    private var quakeDetails: [String: QuakeDetail] = [:]
 
     func getValid() -> DisasterBundle? {
         guard let c = cached, Date().timeIntervalSince(c.fetchedAt) < Self.ttl else { return nil }
@@ -49,12 +95,19 @@ actor DisasterCache {
         areaData = data
         return data
     }
+
+    func getPolys() -> [JmaRegionPoly]? { geoPolys }
+    func setPolys(_ p: [JmaRegionPoly]) { geoPolys = p }
+
+    func getQuakeDetail(_ key: String) -> QuakeDetail? { quakeDetails[key] }
+    func setQuakeDetail(_ key: String, _ d: QuakeDetail) { quakeDetails[key] = d }
 }
 
 public enum DisasterRepository {
     public static let ttlSeconds: TimeInterval = 5 * 60
     public static let yahooQuakeURL = "https://typhoon.yahoo.co.jp/weather/jp/earthquake/list/"
     public static let yahooWarnURL = "https://typhoon.yahoo.co.jp/weather/jp/warn/"
+    public static let jmaWarnMapURL = "https://www.jma.go.jp/bosai/map.html#5/36.0/137.5/&elem=all&contents=warning"
 
     public static func load(force: Bool = false) async -> DisasterBundle {
         if !force, let hit = await DisasterCache.shared.getValid() {
@@ -62,10 +115,187 @@ public enum DisasterRepository {
         }
         async let q = fetchQuakes()
         async let w = fetchWarnings()
-        let (quakes, warnings) = await (q, w)
-        let bundle = DisasterBundle(quakes: quakes, warnings: warnings, fetchedAt: Date())
+        let (quakes, warnPair) = await (q, w)
+        let bundle = DisasterBundle(
+            quakes: quakes,
+            warnings: warnPair.0,
+            warningsByClass10: warnPair.1,
+            fetchedAt: Date()
+        )
         await DisasterCache.shared.set(bundle)
         return bundle
+    }
+
+    public static func loadRegionPolygons() async -> [JmaRegionPoly] {
+        if let hit = await DisasterCache.shared.getPolys() { return hit }
+        guard let url = URL(string: "https://www.jma.go.jp/bosai/common/const/geojson/class10s.json"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let features = root["features"] as? [[String: Any]] else { return [] }
+
+        var out: [JmaRegionPoly] = []
+        out.reserveCapacity(features.count)
+
+        for f in features {
+            guard let props = f["properties"] as? [String: Any],
+                  let code = props["code"] as? String,
+                  let name = props["name"] as? String,
+                  let geom = f["geometry"] as? [String: Any],
+                  let gtype = geom["type"] as? String else { continue }
+
+            var rings: [[GeoPoint]] = []
+            var minLat = Double.greatestFiniteMagnitude
+            var maxLat = -Double.greatestFiniteMagnitude
+            var minLon = Double.greatestFiniteMagnitude
+            var maxLon = -Double.greatestFiniteMagnitude
+
+            func addRing(_ arr: [[Double]]) {
+                var pts: [GeoPoint] = []
+                pts.reserveCapacity(arr.count)
+                for p in arr {
+                    guard p.count >= 2 else { continue }
+                    let lon = p[0], lat = p[1]
+                    pts.append(GeoPoint(lon: lon, lat: lat))
+                    if lat < minLat { minLat = lat }
+                    if lat > maxLat { maxLat = lat }
+                    if lon < minLon { minLon = lon }
+                    if lon > maxLon { maxLon = lon }
+                }
+                if pts.count >= 3 { rings.append(pts) }
+            }
+
+            if gtype == "MultiPolygon", let coords = geom["coordinates"] as? [[[[Double]]]] {
+                for poly in coords {
+                    if let outer = poly.first { addRing(outer) }
+                }
+            } else if gtype == "Polygon", let coords = geom["coordinates"] as? [[[Double]]] {
+                if let outer = coords.first { addRing(outer) }
+            }
+
+            if !rings.isEmpty && minLat < maxLat {
+                out.append(JmaRegionPoly(
+                    code: code,
+                    name: name,
+                    rings: rings,
+                    centerLat: (minLat + maxLat) / 2.0,
+                    centerLon: (minLon + maxLon) / 2.0
+                ))
+            }
+        }
+        await DisasterCache.shared.setPolys(out)
+        return out
+    }
+
+    public static func loadQuakeDetail(jsonFile: String) async -> QuakeDetail? {
+        if let hit = await DisasterCache.shared.getQuakeDetail(jsonFile) { return hit }
+        guard let areaBytes = await DisasterCache.shared.getAreaData(),
+              let area = try? JSONSerialization.jsonObject(with: areaBytes) as? [String: Any],
+              let url = URL(string: "https://www.jma.go.jp/bosai/quake/data/\(jsonFile)"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let body = root["Body"] as? [String: Any] else { return nil }
+
+        let c20 = area["class20s"] as? [String: [String: Any]] ?? [:]
+        let c15 = area["class15s"] as? [String: [String: Any]] ?? [:]
+        let c10 = area["class10s"] as? [String: [String: Any]] ?? [:]
+
+        let tsunami = ((body["Comments"] as? [String: Any])?["ForecastComment"] as? [String: Any])?["Text"] as? String
+        let tsunamiClean = tsunami?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let obs = (body["Intensity"] as? [String: Any])?["Observation"] as? [String: Any]
+        let prefs = obs?["Pref"] as? [[String: Any]] ?? []
+
+        var areaMax: [String: String] = [:]
+        var prefList: [QuakePrefIntensity] = []
+
+        func updateMax(_ code: String, _ intensity: String) {
+            if let prev = areaMax[code], intensityRank(prev) >= intensityRank(intensity) { return }
+            areaMax[code] = intensity
+        }
+
+        var nameToC10: [String: String] = [:]
+        for (k, v) in c10 {
+            if let n = v["name"] as? String, !n.isEmpty { nameToC10[n] = k }
+        }
+
+        for pObj in prefs {
+            let prefName = (pObj["Name"] as? String) ?? ""
+            let prefMax = (pObj["MaxInt"] as? String) ?? ""
+            let areasArr = pObj["Area"] as? [[String: Any]] ?? []
+            var citiesOut: [QuakeCityIntensity] = []
+
+            for aObj in areasArr {
+                let areaName = (aObj["Name"] as? String) ?? ""
+                let areaInt = (aObj["MaxInt"] as? String) ?? ""
+                let citiesArr = aObj["City"] as? [[String: Any]] ?? []
+                var matched = false
+
+                for ciObj in citiesArr {
+                    let ciName = (ciObj["Name"] as? String) ?? ""
+                    let ciCode = (ciObj["Code"] as? String) ?? ""
+                    let ciInt = ((ciObj["MaxInt"] as? String) ?? "").isEmpty ? areaInt : ((ciObj["MaxInt"] as? String) ?? areaInt)
+                    if !ciName.isEmpty {
+                        citiesOut.append(QuakeCityIntensity(name: ciName, maxInt: ciInt))
+                    }
+                    if let p15 = c20[ciCode]?["parent"] as? String,
+                       let p10 = c15[p15]?["parent"] as? String,
+                       !p10.isEmpty {
+                        updateMax(p10, ciInt)
+                        matched = true
+                    }
+                }
+
+                if !matched && !areaName.isEmpty {
+                    if let hit = nameToC10.first(where: { (kName, _) in
+                        let stripped = kName.replacingOccurrences(of: "地方", with: "")
+                        return areaName.contains(stripped) || kName.contains(areaName)
+                    }) {
+                        updateMax(hit.value, areaInt)
+                    }
+                }
+            }
+
+            if !prefName.isEmpty {
+                prefList.append(QuakePrefIntensity(
+                    prefName: prefName,
+                    maxInt: prefMax,
+                    cities: citiesOut.sorted { intensityRank($0.maxInt) > intensityRank($1.maxInt) }
+                ))
+            }
+        }
+
+        let detail = QuakeDetail(
+            tsunamiText: tsunamiClean?.isEmpty == true ? nil : tsunamiClean,
+            areaIntensities: areaMax,
+            prefIntensities: prefList.sorted { intensityRank($0.maxInt) > intensityRank($1.maxInt) }
+        )
+        await DisasterCache.shared.setQuakeDetail(jsonFile, detail)
+        return detail
+    }
+
+    public static func intensityRank(_ s: String) -> Int {
+        switch s {
+        case "7": return 9
+        case "6+", "6強": return 8
+        case "6-", "6弱": return 7
+        case "5+", "5強": return 6
+        case "5-", "5弱": return 5
+        case "4": return 4
+        case "3": return 3
+        case "2": return 2
+        case "1": return 1
+        default: return 0
+        }
+    }
+
+    public static func formatIntensityLabel(_ s: String) -> String {
+        switch s {
+        case "5-": return "5弱"
+        case "5+": return "5強"
+        case "6-": return "6弱"
+        case "6+": return "6強"
+        default: return s
+        }
     }
 
     private static func fetchQuakes() async -> [QuakeItem] {
@@ -98,23 +328,24 @@ public enum DisasterRepository {
             }
             let cod = (o["cod"] as? String) ?? ""
             let parsedCod = parseIso6709(cod)
+            let jf = ((o["json"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
             out.append(QuakeItem(
                 id: key.isEmpty ? "\(idx)" : key,
                 timeText: timeText,
                 epicenter: epi.isEmpty ? "震源調査中" : epi,
-                maxIntensity: maxi.isEmpty ? "—" : maxi,
+                maxIntensity: formatIntensityLabel(maxi.isEmpty ? "—" : maxi),
                 magnitude: mag.isEmpty ? "—" : mag,
                 lat: parsedCod.lat,
                 lon: parsedCod.lon,
-                depthKm: parsedCod.depthKm
+                depthKm: parsedCod.depthKm,
+                jsonFile: jf.isEmpty ? nil : jf
             ))
-            if out.count >= 12 { break }
+            if out.count >= 15 { break }
         }
         return out
     }
 
     private static func parseIso6709(_ cod: String) -> (lat: Double?, lon: Double?, depthKm: Int?) {
-        // e.g. "+32.1+130.4-10000/"
         let pattern = #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:([+-]\d+))?"#
         guard let re = try? NSRegularExpression(pattern: pattern),
               let m = re.firstMatch(in: cod, range: NSRange(cod.startIndex..., in: cod)) else {
@@ -132,39 +363,58 @@ public enum DisasterRepository {
         return (lat, lon, depthKm)
     }
 
-    private static func fetchWarnings() async -> [PrefWarning] {
+    private static func fetchWarnings() async -> ([PrefWarning], [String: Class10Warning]) {
         guard let areaBytes = await DisasterCache.shared.getAreaData(),
               let area = try? JSONSerialization.jsonObject(with: areaBytes) as? [String: Any],
               let url = URL(string: "https://www.jma.go.jp/bosai/warning/data/warning/map.json"),
               let (data, _) = try? await URLSession.shared.data(from: url),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return ([], [:]) }
 
         let c10 = area["class10s"] as? [String: [String: Any]] ?? [:]
         let offices = area["offices"] as? [String: [String: Any]] ?? [:]
 
-        var byArea: [String: Set<WeatherAlert>] = [:]
+        var byPref: [String: Set<WeatherAlert>] = [:]
+        var prefCodes: [String: Set<String>] = [:]
+        var byC10Alerts: [String: Set<WeatherAlert>] = [:]
+        var byC10Names: [String: (String, String)] = [:]
+
         for o in arr {
             guard let types = o["areaTypes"] as? [[String: Any]],
                   let areas = types.first?["areas"] as? [[String: Any]] else { continue }
             for a in areas {
                 guard let code = a["code"] as? String else { continue }
+                let areaName = (c10[code]?["name"] as? String) ?? ""
                 let parent = c10[code]?["parent"] as? String ?? ""
-                let name = (offices[parent]?["name"] as? String)
-                    ?? (c10[code]?["name"] as? String)
-                    ?? ""
-                if name.isEmpty { continue }
+                let prefName = (offices[parent]?["name"] as? String) ?? areaName
+                if prefName.isEmpty { continue }
                 guard let ws = a["warnings"] as? [[String: Any]] else { continue }
                 for w in ws {
                     let status = (w["status"] as? String) ?? ""
                     if status.isEmpty || status == "解除" || status == "発表警報・注意報はなし" { continue }
                     if let wcode = w["code"] as? String, let alert = AlertCodes.of(wcode) {
-                        byArea[name, default: []].insert(alert)
+                        byPref[prefName, default: []].insert(alert)
+                        prefCodes[prefName, default: []].insert(code)
+                        byC10Alerts[code, default: []].insert(alert)
+                        byC10Names[code] = (areaName.isEmpty ? prefName : areaName, prefName)
                     }
                 }
             }
         }
 
-        return byArea.map { (name, set) in
+        var c10Map: [String: Class10Warning] = [:]
+        for (code, set) in byC10Alerts {
+            let sorted = set.sorted { $0.level > $1.level }
+            let names = byC10Names[code] ?? ("", "")
+            c10Map[code] = Class10Warning(
+                code: code,
+                areaName: names.0,
+                prefName: names.1,
+                alerts: sorted,
+                maxLevel: sorted.first?.level ?? 2
+            )
+        }
+
+        let prefList = byPref.map { (name, set) in
             let sorted = set.sorted { $0.level > $1.level }
             let coord = regionCoord(for: name)
             return PrefWarning(
@@ -172,12 +422,14 @@ public enum DisasterRepository {
                 alerts: sorted,
                 maxLevel: sorted.first?.level ?? 2,
                 lat: coord?.0,
-                lon: coord?.1
+                lon: coord?.1,
+                class10Codes: Array(prefCodes[name] ?? [])
             )
         }.sorted {
             if $0.maxLevel != $1.maxLevel { return $0.maxLevel > $1.maxLevel }
             return $0.alerts.count > $1.alerts.count
         }
+        return (prefList, c10Map)
     }
 
     private static func regionCoord(for name: String) -> (Double, Double)? {
