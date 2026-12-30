@@ -29,6 +29,7 @@ data class WxColors(
         Source.WEATHERNEWS -> if (dark) Color(0xFF4CC3F5) else Color(0xFF0091D5)
         Source.YAHOO -> if (dark) Color(0xFFFF6B81) else Color(0xFFE5002D)
         Source.TENKI -> if (dark) Color(0xFFFFB547) else Color(0xFFE08600)
+        Source.SORAKURABE_AI -> if (dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
     }
 }
 

@@ -272,7 +272,7 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenDisasterMap: (DisasterMapM
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    QuakeBadge(latestQuake.maxIntensity)
+                    IntensityBadge(latestQuake.maxIntensity, size = 36.dp)
                     Column(Modifier.weight(1f)) {
                         Text(latestQuake.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Text(
@@ -332,7 +332,7 @@ private fun DisasterFullSection(bundle: DisasterBundle, onOpenDisasterMap: (Disa
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            QuakeBadge(q.maxIntensity)
+                            IntensityBadge(q.maxIntensity, size = 36.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(q.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text("${q.timeText} · マグニチュード ${q.magnitude}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
@@ -365,46 +365,16 @@ private fun DisasterFullSection(bundle: DisasterBundle, onOpenDisasterMap: (Disa
 }
 
 @Composable
-private fun QuakeBadge(intensity: String) {
-    val bg = when {
-        intensity.startsWith("6") || intensity.startsWith("7") -> Color(0xFFB71C1C)
-        intensity.startsWith("5") -> Color(0xFFD84315)
-        intensity.startsWith("4") -> Color(0xFFEF6C00)
-        intensity.startsWith("3") -> Color(0xFFF9A825)
-        else -> Color(0xFF1565C0)
-    }
-    Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
-        Text(
-            "震度$intensity",
-            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-        )
-    }
-}
-
-@Composable
 private fun PrefWarningRow(pref: PrefWarning, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val levelColor = when {
-        pref.maxLevel >= 5 -> Color(0xFF6A1B9A)
-        pref.maxLevel >= 3 -> Color(0xFFC62828)
-        else -> Color(0xFFEF6C00)
-    }
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(pref.areaName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        Text(
-            pref.alerts.joinToString("・") { it.name },
-            style = MaterialTheme.typography.bodySmall,
-            color = levelColor,
-        )
+        WarningChips(pref.alerts)
     }
 }

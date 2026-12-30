@@ -111,29 +111,36 @@ fun UmbrellaCard(results: Map<Source, SourceResult<Hourly>>) {
                 )
             }
         }
-        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Source.entries.forEach { s ->
-                val v = verdicts[s]
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(cs.surfaceContainerLow).padding(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SourceMark(s, 7.dp); Spacer(Modifier.width(4.dp))
-                        Text(s.label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Source.entries.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    pair.forEach { s ->
+                        val v = verdicts[s]
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(cs.surfaceContainerLow).padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SourceMark(s, 7.dp); Spacer(Modifier.width(5.dp))
+                                Text(s.label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    when (v?.level) { UmbrellaLevel.NEED -> "必要"; UmbrellaLevel.FOLD -> "折りたたみ"; UmbrellaLevel.NONE -> "不要"; null -> "—" },
+                                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                                    color = if (v != null && v.level != UmbrellaLevel.NONE) wx.rain else cs.onSurface,
+                                )
+                                val detail = v?.let {
+                                    listOfNotNull(
+                                        it.from?.takeIf { _ -> it.level != UmbrellaLevel.NONE }?.let { t -> whenText(t) + "〜" },
+                                        it.maxPop?.takeIf { p -> p > 0 }?.let { p -> "$p%" },
+                                        it.maxMm?.takeIf { m -> m > 0 }?.let { m -> "${fmt1(m)}mm" },
+                                    ).joinToString(" ")
+                                }
+                                if (!detail.isNullOrEmpty()) Text(detail, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        }
                     }
-                    Text(
-                        when (v?.level) { UmbrellaLevel.NEED -> "必要"; UmbrellaLevel.FOLD -> "折りたたみ"; UmbrellaLevel.NONE -> "不要"; null -> "—" },
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                        color = if (v != null && v.level != UmbrellaLevel.NONE) wx.rain else cs.onSurface,
-                    )
-                    val detail = v?.let {
-                        listOfNotNull(
-                            it.from?.takeIf { _ -> it.level != UmbrellaLevel.NONE }?.let { t -> whenText(t) + "〜" },
-                            it.maxPop?.takeIf { p -> p > 0 }?.let { p -> "$p%" },
-                            it.maxMm?.takeIf { m -> m > 0 }?.let { m -> "${fmt1(m)}mm" },
-                        ).joinToString(" ")
-                    }
-                    if (!detail.isNullOrEmpty()) Text(detail, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -175,7 +182,7 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
     val sunCache = remember(city.lat, city.lon) { HashMap<LocalDate, SunTimes>() }
     val sunOf: (LocalDate) -> SunTimes = { d -> sunCache.getOrPut(d) { Sun.times(d, city.lat, city.lon) } }
     val humMap = remember(bySource) {
-        listOf(Source.YAHOO, Source.TENKI).flatMap { bySource[it].orEmpty() }
+        listOf(Source.YAHOO, Source.TENKI, Source.SORAKURABE_AI).flatMap { bySource[it].orEmpty() }
             .filter { it.humidity != null }.groupBy { it.time }.mapValues { (_, v) -> v.mapNotNull { it.humidity }.average().roundToInt() }
     }
     val official = plan?.resultAt(start, Laundry.limitOf(start, sunOf))
@@ -241,9 +248,17 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
                             Text(s.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                         Text(
-                            if (s == Source.WEATHERNEWS && official != null) "公式" else "計算",
+                            when {
+                                s == Source.WEATHERNEWS && official != null -> "公式"
+                                s == Source.SORAKURABE_AI -> "AI学習"
+                                else -> "計算"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (s == Source.WEATHERNEWS && official != null) cs.primary else cs.outline,
+                            color = when {
+                                s == Source.WEATHERNEWS && official != null -> cs.primary
+                                s == Source.SORAKURABE_AI -> wx.source(Source.SORAKURABE_AI)
+                                else -> cs.outline
+                            },
                             modifier = Modifier.padding(start = 12.dp),
                         )
                     }
@@ -302,9 +317,9 @@ private fun laundryHeadline(res: Map<Source, DryResult>, start: LocalDateTime): 
     val notDry = res.values.filterIsInstance<DryResult.NotDry>()
     val n = res.size
     return when {
-        // 3サイトとも違う（乾く・乾かない・雨）
+        // 全ソースで乾く・乾かない・雨がバラバラ
         n >= 3 && maxOf(dry.size, rain.size, notDry.size) == 1 ->
-            Triple("サイトで予報が割れています", "乾く・乾かない・雨と3サイトとも違う予報", false)
+            Triple("各社で予報が割れています", "乾く・乾かない・雨と予報が一致していません", false)
         rain.size >= dry.size && rain.size >= notDry.size && rain.isNotEmpty() -> {
             val t = rain.minOf { it.at }
             Triple("${whenText(t)}ごろ雨に当たりそう", "${n}サイト中${rain.size}つが乾く前に雨の予報", false)

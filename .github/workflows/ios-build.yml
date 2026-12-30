@@ -1,11 +1,6 @@
 name: iOS Native Build & TestFlight (SwiftUI / Liquid Glass)
 
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - 'ios/**'
-      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
     inputs:
       upload_testflight:

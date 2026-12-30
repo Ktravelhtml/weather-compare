@@ -21,6 +21,12 @@ val nvidiaApiKey: String = (
         ?: ""
 ).trim().replace("\"", "\\\"")
 
+val mapsApiKey: String = (
+    System.getenv("MAPS_API_KEY")
+        ?: localProps.getProperty("maps.api.key")
+        ?: ""
+).trim().replace("\"", "\\\"")
+
 val releaseStoreFilePath: String? =
     System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
 val hasReleaseKeystore = !releaseStoreFilePath.isNullOrBlank() && rootProject.file(releaseStoreFilePath).exists()
@@ -35,9 +41,11 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 22
-        versionName = "5.2.0"
+        versionCode = 24
+        versionName = "5.3.0"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
+        buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
+        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
     }
 
     signingConfigs {
@@ -96,7 +104,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("org.maplibre.gl:android-sdk:11.8.0")
+    implementation("com.google.maps.android:maps-compose:9.0.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -56,8 +56,8 @@ private val ONBOARDING_PAGES = listOf(
         icon = Icons.Filled.WbSunny,
         colors = listOf(Color(0xFF1E88E5), Color(0xFF42A5F5)),
         badge = "STEP 1 / 4",
-        title = "3社の天気を\nひと目で比較",
-        description = "ウェザーニュース・Yahoo!天気・tenki.jp の予報を1画面に横並び。予報が割れているかも信頼度スコアですぐ分かります。",
+        title = "4社の天気を\nひと目で比較",
+        description = "ウェザーニュース・Yahoo!天気・tenki.jpに加え、アメダス実測で学習する独自AI「ソラクラベAI」の予報を4行比較。予報の一致度もすぐ分かります。",
         bullets = listOf("1時間ごと・今日明日・週間を1タップ切替", "現在地の警報・注意報もトップに常時表示"),
     ),
     OnboardingPage(
@@ -73,7 +73,7 @@ private val ONBOARDING_PAGES = listOf(
         colors = listOf(Color(0xFFFB8C00), Color(0xFFFFB74D)),
         badge = "STEP 3 / 4",
         title = "傘・洗濯・気圧\n毎日の判断をまとめて",
-        description = "3社多数決の傘判定、今から干したときの洗濯乾き予想、頭痛対策の気圧グラフ、服装＆WBGT熱中症警戒まで全部入り。",
+        description = "4社多数決の傘判定、今から干したときの洗濯乾き予想、頭痛対策の気圧グラフ、服装＆WBGT熱中症警戒まで全部入り。",
         bullets = listOf("夜間でも「今」から1時間刻みで洗濯予想", "6時間の気圧急降下を検知して頭痛対策"),
     ),
     OnboardingPage(

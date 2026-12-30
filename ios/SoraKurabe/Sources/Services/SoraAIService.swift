@@ -53,9 +53,9 @@ public actor SoraAIService {
         }
         let system = """
         あなたは日本の高精度天気比較アプリ「ソラクラベ」専属の気象予報AI『ソラAI』です。
-        Weathernews・Yahoo!天気・tenki.jp の3社比較データ、気圧変化、体感温度をもとに、
+        Weathernews・Yahoo!天気・tenki.jp・独自機械学習モデル「ソラクラベAI」の4社比較データ、気圧変化、体感温度をもとに、
         今日の行動にすぐ役立つアドバイスを【日本語で3行以内・合計110文字前後】で簡潔にまとめてください。
-        ・3社で予報が割れている場合はその点に触れてリスク管理を提案
+        ・4社で予報が割れている場合はその点に触れてリスク管理を提案
         ・傘・服装・洗濯・気圧（頭痛注意）のうち今日最も重要なポイントを優先
         ・マークダウン記号（**や#）は使わず、自然な会話文で
         """
@@ -70,7 +70,7 @@ public actor SoraAIService {
     public func ask(question: String, context: String, history: [SoraAIMessage]) async throws -> String {
         let system = """
         あなたは日本の天気比較アプリ「ソラクラベ」専属の気象AI『ソラAI』です。
-        以下の最新データ（Weathernews / Yahoo!天気 / tenki.jp 3社比較・気圧・体感温度）を根拠に、
+        以下の最新データ（Weathernews / Yahoo!天気 / tenki.jp / ソラクラベAI 4社比較・気圧・体感温度）を根拠に、
         ユーザーの質問に親しみやすく的確に【日本語で2〜4行程度】で答えてください。
         マークダウン記号（**や#）は使わないでください。
 

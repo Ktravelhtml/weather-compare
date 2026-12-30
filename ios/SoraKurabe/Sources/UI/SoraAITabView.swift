@@ -57,7 +57,7 @@ public struct SoraAITabView: View {
                                             .font(.subheadline)
                                             .lineSpacing(3)
                                     } else if vm.aiBriefingLoading {
-                                        Text("3社の予報と気圧変化を分析しています...")
+                                        Text("4社の予報と気圧変化を分析しています...")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     } else if let err = vm.aiBriefingError {
@@ -65,7 +65,7 @@ public struct SoraAITabView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     } else {
-                                        Text("天気データの読み込み後に3社比較アドバイスを生成します。")
+                                        Text("天気データの読み込み後に4社比較アドバイスを生成します。")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }

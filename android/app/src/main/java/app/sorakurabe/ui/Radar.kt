@@ -90,21 +90,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import org.maplibre.android.MapLibre
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.camera.CameraUpdateFactory
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapLibreMapOptions
-import org.maplibre.android.maps.MapView
-import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.CircleLayer
-import org.maplibre.android.style.layers.PropertyFactory
-import org.maplibre.android.style.layers.RasterLayer
-import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.android.style.sources.RasterSource
-import org.maplibre.android.style.sources.TileSet
-import org.maplibre.geojson.Point
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
@@ -120,6 +105,24 @@ import app.sorakurabe.data.RainLevel
 import app.sorakurabe.data.RainPoint
 import app.sorakurabe.data.TileCache
 import app.sorakurabe.data.TileMath
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.runBlocking
+import androidx.compose.runtime.rememberCoroutineScope
+import app.sorakurabe.BuildConfig
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.Tile
+import com.google.android.gms.maps.model.TileProvider
+import com.google.maps.android.compose.ComposeMapColorScheme
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.TileOverlay
+import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberMarkerState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -251,11 +254,11 @@ fun RadarTab(n: Nowcast, city: City, layers: RadarLayerMeta? = null) {
                     modifier = Modifier.clickable { uri.openUri("https://www.jma.go.jp/bosai/nowc/") },
                 )
                 ListItem(
-                    headlineContent = { Text("地図：OpenFreeMap / OpenStreetMap") },
-                    supportingContent = { Text("MapLibre Native ベクトル地図") },
+                    headlineContent = { Text("地図：Google Maps") },
+                    supportingContent = { Text("Google Maps SDK for Android") },
                     trailingContent = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "元のページを開く") },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable { uri.openUri("https://openfreemap.org/") },
+                    modifier = Modifier.clickable { uri.openUri("https://developers.google.com/maps/documentation/android-sdk/overview") },
                 )
             }
         }
@@ -309,54 +312,6 @@ private fun NowcastSummary(n: Nowcast) {
 
 /* ---------------- 地図 ---------------- */
 
-/** デコード済みタイル。PNG のバイト列は TileCache が持つ */
-private object TileBitmaps {
-    private val cache = object : LruCache<String, ImageBitmap>(40 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
-    }
-
-    fun peek(url: String): ImageBitmap? = cache.get(url)
-
-    suspend fun get(url: String): ImageBitmap? {
-        cache.get(url)?.let { return it }
-        val bytes = runCatching { TileCache.get(url) }.getOrNull() ?: return null
-        return withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }?.also { cache.put(url, it) }
-    }
-
-    /** 気象庁ナウキャスト用：偶数ズーム (4,6,8,10) 以外は親タイルから切り出して拡大する */
-    suspend fun getJmaOverscaled(frame: RadarFrame, z: Int, x: Int, y: Int): ImageBitmap? {
-        val nativeZ = when {
-            z >= 10 -> 10
-            z >= 8 -> 8
-            z >= 6 -> 6
-            else -> 4
-        }
-        if (z == nativeZ) return get(frame.tileUrl(z, x, y))
-
-        val cacheKey = "crop:${frame.tileUrl(z, x, y)}"
-        cache.get(cacheKey)?.let { return it }
-
-        val dz = z - nativeZ
-        val px = x shr dz
-        val py = y shr dz
-        val parentUrl = frame.tileUrl(nativeZ, px, py)
-        val bytes = runCatching { TileCache.get(parentUrl) }.getOrNull() ?: return null
-        return withContext(Dispatchers.Default) {
-            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-            val div = 1 shl dz
-            val lx = x - (px shl dz)
-            val ly = y - (py shl dz)
-            val cw = (raw.width / div).coerceAtLeast(1)
-            val ch = (raw.height / div).coerceAtLeast(1)
-            val sx = (lx * cw).coerceIn(0, (raw.width - cw).coerceAtLeast(0))
-            val sy = (ly * ch).coerceIn(0, (raw.height - ch).coerceAtLeast(0))
-            Bitmap.createBitmap(raw, sx, sy, cw, ch).asImageBitmap()
-        }?.also { cache.put(cacheKey, it) }
-    }
-}
-
 /** 濃色テーマ用：淡色地図をグレーにしてから反転し、暗い地図にする */
 private val DARK_MAP = ColorFilter.colorMatrix(
     ColorMatrix(
@@ -381,182 +336,37 @@ private fun RadarMap(
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = LocalWx.current.dark
-    val ctx = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val frame = n.frames[index.coerceIn(0, n.frames.lastIndex)]
-    val styleUrl = if (dark) {
-        "https://tiles.openfreemap.org/styles/dark"
-    } else {
-        // bright は 3D建物押し出しが無い軽量モダン2Dベクトル地図（liberty 比で GPU 負荷 1/3〜1/5）
-        "https://tiles.openfreemap.org/styles/bright"
+    val scope = rememberCoroutineScope()
+    val cameraPositionState = rememberCameraPositionState {
+        position = CameraPosition.fromLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat())
     }
 
-    // MapLibre Native 初期化（APIキー不要・完全無料）
-    remember(ctx) { MapLibre.getInstance(ctx.applicationContext) }
-
-    var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
-    var styleRef by remember { mutableStateOf<Style?>(null) }
-    var loadedStyleUrl by remember { mutableStateOf<String?>(null) }
-    var lastRadarKey by remember { mutableStateOf<String?>(null) }
-    var currentZoom by remember(city.id) { mutableDoubleStateOf(zoomPreset.z.toDouble()) }
-    var isPanned by remember(city.id) { mutableStateOf(false) }
-
-    val mapView = remember {
-        // textureMode(true) により Compose LazyColumn 内でのスクロール時カクつき・SurfaceView 遅延を解消
-        val opts = MapLibreMapOptions.createFromAttributes(ctx)
-            .textureMode(true)
-            .compassEnabled(true)
-            .rotateGesturesEnabled(true)
-            .tiltGesturesEnabled(false)
-            .attributionEnabled(false)
-            .logoEnabled(false)
-        MapView(ctx, opts).apply {
-            onCreate(null)
-            // 地図ドラッグ時に親 LazyColumn へタッチを奪われないよう制御
-            setOnTouchListener { v, _ ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, mapView) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        mapView.onStart()
-        mapView.onResume()
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
-        }
-    }
-
-    fun applyRadarAndPin(style: Style, f: RadarFrame, zVal: Double, c: City, activeLayer: RadarLayer, meta: RadarLayerMeta?) {
-        val radarSourceId = "jma-nowc-src"
-        val radarLayerId = "jma-nowc-layer"
-        val pinSourceId = "city-pin-src"
-        val pinHaloId = "city-pin-halo"
-        val pinLayerId = "city-pin-layer"
-
-        val (tileUrl, minZ, maxZ, opacity) = when (activeLayer) {
-            RadarLayer.RAIN -> {
-                val nz = when {
-                    zVal >= 9.0 -> 10f
-                    zVal >= 6.5 -> 8f
-                    else -> 6f
-                }
-                listOf("https://www.jma.go.jp/bosai/jmatile/data/nowc/${f.basetime}/none/${f.validtime}/surf/hrpns/{z}/{x}/{y}.png", nz, nz, 0.78f)
-            }
-            RadarLayer.LIGHTNING -> listOf(meta?.lightningTileUrl, 6f, 6f, 0.85f)
-            RadarLayer.HIMAWARI -> listOf(meta?.himawariTileUrl, 5f, 5f, 0.72f)
-            RadarLayer.LAND -> listOf(meta?.landRiskTileUrl, 6f, 6f, 0.82f)
-            RadarLayer.INUND -> listOf(meta?.inundRiskTileUrl, 6f, 6f, 0.82f)
-        }
-
-        style.removeLayer(radarLayerId)
-        style.removeSource(radarSourceId)
-        val urlStr = tileUrl as? String
-        if (urlStr != null) {
-            val ts = TileSet("2.2.0", urlStr).apply {
-                minZoom = minZ as Float
-                maxZoom = maxZ as Float
-            }
-            style.addSource(RasterSource(radarSourceId, ts, 256))
-            val radarLayer = RasterLayer(radarLayerId, radarSourceId).withProperties(
-                PropertyFactory.rasterOpacity(opacity as Float),
-                PropertyFactory.rasterFadeDuration(120f),
-            )
-            style.addLayer(radarLayer)
-        }
-
-        // 現在地 / 選択都市ピン
-        val pt = Point.fromLngLat(c.lon, c.lat)
-        val existingPin = style.getSourceAs<GeoJsonSource>(pinSourceId)
-        if (existingPin != null) {
-            existingPin.setGeoJson(pt)
-        } else {
-            style.addSource(GeoJsonSource(pinSourceId, pt))
-        }
-        if (style.getLayer(pinHaloId) == null) {
-            style.addLayer(
-                CircleLayer(pinHaloId, pinSourceId).withProperties(
-                    PropertyFactory.circleRadius(12f),
-                    PropertyFactory.circleColor("#2563EB"),
-                    PropertyFactory.circleOpacity(0.24f),
-                )
-            )
-        }
-        if (style.getLayer(pinLayerId) == null) {
-            style.addLayer(
-                CircleLayer(pinLayerId, pinSourceId).withProperties(
-                    PropertyFactory.circleRadius(6.5f),
-                    PropertyFactory.circleColor("#2563EB"),
-                    PropertyFactory.circleStrokeWidth(2.5f),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                )
-            )
-        }
-    }
-
-    // スタイル切替（ライト/ダーク変更時のみ1回ロード、二重ロードを防止）
-    LaunchedEffect(mapRef, styleUrl) {
-        val m = mapRef ?: return@LaunchedEffect
-        if (loadedStyleUrl == styleUrl) return@LaunchedEffect
-        loadedStyleUrl = styleUrl
-        lastRadarKey = null
-        m.setStyle(Style.Builder().fromUri(styleUrl)) { st ->
-            styleRef = st
-            val key = "${layer.name}_${frame.validtime}_${if (currentZoom >= 9.0) 10 else if (currentZoom >= 6.5) 8 else 6}_${city.id}_${layerMeta?.hashCode()}"
-            lastRadarKey = key
-            applyRadarAndPin(st, frame, currentZoom, city, layer, layerMeta)
-        }
-    }
-
-    // フレーム変更・レイヤー変更・ズーム帯変更・都市変更時に必要な場合のみレーダーレイヤー更新
-    val nativeZoomBucket = when {
-        currentZoom >= 9.0 -> 10
-        currentZoom >= 6.5 -> 8
-        else -> 6
-    }
-    LaunchedEffect(styleRef, layer, layerMeta, frame.validtime, nativeZoomBucket, city.id) {
-        val st = styleRef ?: return@LaunchedEffect
-        val key = "${layer.name}_${frame.validtime}_${nativeZoomBucket}_${city.id}_${layerMeta?.hashCode()}"
-        if (lastRadarKey == key) return@LaunchedEffect
-        lastRadarKey = key
-        applyRadarAndPin(st, frame, currentZoom, city, layer, layerMeta)
-    }
-
-    // 都市切替時にカメラ移動
-    LaunchedEffect(mapRef, city.id) {
-        val m = mapRef ?: return@LaunchedEffect
-        isPanned = false
-        m.animateCamera(
-            CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder()
-                    .target(LatLng(city.lat, city.lon))
-                    .zoom(zoomPreset.z.toDouble())
-                    .build()
-            ),
+    // 都市切替でカメラ移動
+    LaunchedEffect(city.id) {
+        cameraPositionState.animate(
+            CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
             450,
         )
     }
+    // ズームプリセット変更
+    LaunchedEffect(zoomPreset) {
+        val targetZ = zoomPreset.z.toFloat()
+        if (abs(cameraPositionState.position.zoom - targetZ) >= 0.6f) {
+            cameraPositionState.animate(CameraUpdateFactory.zoomTo(targetZ), 350)
+        }
+    }
 
-    // ズームプリセット（広域 / 周辺 / 詳細）ボタン押下時
-    LaunchedEffect(mapRef, zoomPreset) {
-        val m = mapRef ?: return@LaunchedEffect
-        val targetZ = zoomPreset.z.toDouble()
-        if (abs(m.cameraPosition.zoom - targetZ) >= 0.6) {
-            m.animateCamera(CameraUpdateFactory.zoomTo(targetZ), 350)
+    val camPos = cameraPositionState.position
+    val isPanned = abs(camPos.target.latitude - city.lat) > 0.02 || abs(camPos.target.longitude - city.lon) > 0.02
+
+    val tileProvider: TileProvider? = remember(layer, frame.basetime, frame.validtime, layerMeta) {
+        when (layer) {
+            RadarLayer.RAIN -> JmaNowcastTileProvider(frame)
+            RadarLayer.LIGHTNING -> layerMeta?.lightningTileUrl?.let { JmaFixedZoomTileProvider(it, 6) }
+            RadarLayer.HIMAWARI -> layerMeta?.himawariTileUrl?.let { JmaFixedZoomTileProvider(it, 5) }
+            RadarLayer.LAND -> layerMeta?.landRiskTileUrl?.let { JmaFixedZoomTileProvider(it, 6) }
+            RadarLayer.INUND -> layerMeta?.inundRiskTileUrl?.let { JmaFixedZoomTileProvider(it, 6) }
         }
     }
 
@@ -567,39 +377,50 @@ private fun RadarMap(
             .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
             .background(if (dark) Color(0xFF0F172A) else Color(0xFFE2E8F0)),
     ) {
-        AndroidView(
-            factory = {
-                mapView.apply {
-                    getMapAsync { map ->
-                        map.uiSettings.apply {
-                            isCompassEnabled = true
-                            isRotateGesturesEnabled = true
-                            isTiltGesturesEnabled = true
-                            isAttributionEnabled = false
-                            isLogoEnabled = false
-                        }
-                        map.prefetchesTiles = false
-                        map.setMinZoomPreference(4.5)
-                        map.setMaxZoomPreference(14.5)
-                        map.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(city.lat, city.lon))
-                            .zoom(zoomPreset.z.toDouble())
-                            .build()
-                        map.addOnCameraIdleListener {
-                            val pos = map.cameraPosition
-                            currentZoom = pos.zoom
-                            pos.target?.let { t ->
-                                isPanned = abs(t.latitude - city.lat) > 0.02 || abs(t.longitude - city.lon) > 0.02
-                            }
-                        }
-                        mapRef = map
+        if (BuildConfig.MAPS_API_KEY.isBlank()) {
+            MissingMapsKeyMessage(Modifier.align(Alignment.Center))
+        } else {
+            GoogleMap(
+                modifier = Modifier.fillMaxSize(),
+                cameraPositionState = cameraPositionState,
+                properties = MapProperties(
+                    minZoomPreference = 4.5f,
+                    maxZoomPreference = 14.5f,
+                    isMyLocationEnabled = false,
+                    isBuildingEnabled = false,
+                    isTrafficEnabled = false,
+                ),
+                uiSettings = MapUiSettings(
+                    zoomControlsEnabled = false,
+                    compassEnabled = true,
+                    mapToolbarEnabled = false,
+                    myLocationButtonEnabled = false,
+                    rotationGesturesEnabled = true,
+                    tiltGesturesEnabled = false,
+                ),
+                mapColorScheme = if (dark) ComposeMapColorScheme.DARK else ComposeMapColorScheme.LIGHT,
+                contentDescription = "雨雲レーダー地図",
+            ) {
+                if (tileProvider != null) {
+                    key(layer, frame.validtime, frame.basetime) {
+                        TileOverlay(
+                            tileProvider = tileProvider,
+                            fadeIn = true,
+                            transparency = if (layer == RadarLayer.RAIN) 0.22f else 0.12f,
+                            zIndex = 1f,
+                        )
                     }
                 }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                Marker(
+                    state = rememberMarkerState(key = city.id, position = LatLng(city.lat, city.lon)),
+                    icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
+                    title = city.name,
+                    zIndex = 2f,
+                )
+            }
+        }
 
-        // 時刻・レイヤーバッジ（左上）
+        // 現在・レイヤーバッジ（左）
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = if (layer == RadarLayer.RAIN && frame.forecast) cs.tertiaryContainer else cs.surface.copy(alpha = 0.92f),
@@ -612,7 +433,7 @@ private fun RadarMap(
                     Text(
                         when {
                             index == n.nowIndex -> "現在"
-                            frame.forecast -> "予報"
+                            frame.forecast -> "予想"
                             else -> "実況"
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -628,7 +449,7 @@ private fun RadarMap(
             }
         }
 
-        // 右下：ズーム操作＆現在地へ戻るボタン
+        // 右：ズーム操作・現在地へ戻るボタン
         Column(
             Modifier.align(Alignment.BottomEnd).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -637,10 +458,12 @@ private fun RadarMap(
             if (isPanned) {
                 FilledTonalIconButton(
                     onClick = {
-                        mapRef?.animateCamera(
-                            CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toDouble()),
-                            400,
-                        )
+                        scope.launch {
+                            cameraPositionState.animate(
+                                CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
+                                400,
+                            )
+                        }
                     },
                     modifier = Modifier.size(36.dp),
                 ) {
@@ -648,13 +471,13 @@ private fun RadarMap(
                 }
             }
             FilledTonalIconButton(
-                onClick = { mapRef?.animateCamera(CameraUpdateFactory.zoomIn(), 250) },
+                onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn(), 250) } },
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Filled.Add, "拡大", Modifier.size(18.dp))
             }
             FilledTonalIconButton(
-                onClick = { mapRef?.animateCamera(CameraUpdateFactory.zoomOut(), 250) },
+                onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut(), 250) } },
                 modifier = Modifier.size(36.dp),
             ) {
                 Icon(Icons.Filled.Remove, "縮小", Modifier.size(18.dp))
@@ -663,27 +486,59 @@ private fun RadarMap(
     }
 }
 
-@Composable
-private fun JmaRadarTile(frame: RadarFrame, z: Int, x: Int, y: Int, modifier: Modifier, alpha: Float) {
-    val keyUrl = frame.tileUrl(z, x, y)
-    var bmp by remember(z, x, y) { mutableStateOf(TileBitmaps.peek("crop:$keyUrl") ?: TileBitmaps.peek(keyUrl)) }
-    LaunchedEffect(keyUrl) {
-        bmp = TileBitmaps.getJmaOverscaled(frame, z, x, y)
-    }
-    bmp?.let { Image(it, null, modifier, contentScale = ContentScale.FillBounds, alpha = alpha) }
-        ?: Box(modifier)
+/* ================================ Google Maps タイルプロバイダ ================================ */
+
+/** JMAタイルを親ズームから切り出して拡大表示する（オーバースケール相当） */
+private fun tileFromParent(url: String, dz: Int, lx: Int, ly: Int): Tile? {
+    val bytes = runBlocking(Dispatchers.IO) {
+        runCatching { TileCache.get(url) }.getOrNull()
+    } ?: return null
+    if (dz == 0) return Tile(256, 256, bytes)
+    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val div = 1 shl dz
+    val cw = (bmp.width / div).coerceAtLeast(1)
+    val ch = (bmp.height / div).coerceAtLeast(1)
+    val sx = (lx * cw).coerceIn(0, (bmp.width - cw).coerceAtLeast(0))
+    val sy = (ly * ch).coerceIn(0, (bmp.height - ch).coerceAtLeast(0))
+    val cropped = Bitmap.createBitmap(bmp, sx, sy, cw, ch)
+    val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+    return Tile(256, 256, out.toByteArray())
 }
 
-/** 1枚のタイル。新しい画像が読めるまで前の画像を出し続ける（再生時のちらつき防止） */
-@Composable
-private fun Tile(url: String, modifier: Modifier, filter: ColorFilter?, alpha: Float) {
-    var bmp by remember { mutableStateOf(TileBitmaps.peek(url)) }
-    LaunchedEffect(url) {
-        TileBitmaps.peek(url)?.let { bmp = it; return@LaunchedEffect }
-        bmp = TileBitmaps.get(url) ?: if (url.startsWith(GSI)) bmp else null
+/** 雨雲レーダー（JMA nowcast）。ズームに応じてネイティブz=6/8/10を切り替える */
+private class JmaNowcastTileProvider(private val frame: RadarFrame) : TileProvider {
+    override fun getTile(x: Int, y: Int, zoom: Int): Tile? {
+        val native = when {
+            zoom >= 9 -> 10
+            zoom >= 7 -> 8
+            zoom >= 6 -> 6
+            else -> return null
+        }
+        val dz = zoom - native
+        val px = x shr dz
+        val py = y shr dz
+        return tileFromParent(frame.tileUrl(native, px, py), dz, x - (px shl dz), y - (py shl dz))
     }
-    bmp?.let { Image(it, null, modifier, contentScale = ContentScale.FillBounds, colorFilter = filter, alpha = alpha) }
-        ?: Box(modifier)
+}
+
+/** 固定ネイティブズームのJMAタイル（雷・ひまわり・土砂/浸水キキクル） */
+private class JmaFixedZoomTileProvider(
+    private val template: String,
+    private val nativeZoom: Int,
+) : TileProvider {
+    override fun getTile(x: Int, y: Int, zoom: Int): Tile? {
+        if (zoom < nativeZoom) return null
+        val dz = zoom - nativeZoom
+        val px = x shr dz
+        val py = y shr dz
+        val url = template
+            .replace("{z}", nativeZoom.toString())
+            .replace("{x}", px.toString())
+            .replace("{y}", py.toString())
+        return tileFromParent(url, dz, x - (px shl dz), y - (py shl dz))
+    }
 }
 
 /* ---------------- 5分ごとの雨 ---------------- */

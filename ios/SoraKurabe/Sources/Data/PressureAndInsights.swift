@@ -132,7 +132,7 @@ public enum PressureRepository {
     }
 }
 
-// MARK: - 3社信頼度スコア＆予報ズレ診断
+// MARK: - 4社信頼度スコア＆予報ズレ診断
 
 public struct ConsensusReport: Sendable {
     public let score: Int           // 0...100
@@ -189,9 +189,10 @@ public enum ConsensusAnalyzer {
         score = max(25, min(100, score))
         let isDivergent = score < 75
 
+        let nSources = primaryKinds.count
         let headline: String
         if score >= 88 {
-            headline = "3社一致・高信頼"
+            headline = "\(nSources)社一致・高信頼"
         } else if score >= 75 {
             headline = "おおむね一致"
         } else if score >= 55 {
@@ -205,7 +206,7 @@ public enum ConsensusAnalyzer {
             let summary = grouped.map { "\($0.0.shortLabel):\($0.1)" }.joined(separator: " / ")
             parts.append(summary)
         } else if let first = unique.first {
-            parts.append("3社とも「\(first)」で一致")
+            parts.append("\(nSources)社とも「\(first)」で一致")
         }
         if highSpread >= 3 {
             parts.append("最高気温に\(highSpread)℃差")

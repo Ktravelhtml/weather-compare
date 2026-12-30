@@ -1,0 +1,592 @@
+import datetime
+import json
+import os
+import re
+import time
+import urllib.request
+from zoneinfo import ZoneInfo
+
+from config import CITIES, DB_PATH, GLOBAL_MODELS, WEATHER_API_BASE
+from db import get_conn
+
+JST = ZoneInfo("Asia/Tokyo")
+UA = "SoraKurabeAI/1.0 (+https://github.com/Ktravelhtml/weather-compare)"
+
+
+def _get_json(url: str, timeout: int = 20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _get_text(url: str, timeout: int = 20) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="ignore")
+
+
+def _safe_float(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip()
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group(0)) if m else None
+
+
+def _max_precip_prob(probs) -> float | None:
+    if not probs:
+        return None
+    vals = [float(p) for p in probs if p is not None]
+    return max(vals) if vals else None
+
+
+def _pick_day_entry(days: list, target_date: datetime.date, lead_days: int):
+    target_md = f"{target_date.month}/{target_date.day}"
+    for d in days:
+        if d.get("date") == target_md:
+            return d
+    label = "今日" if lead_days == 0 else "明日"
+    for d in days:
+        if d.get("label") == label:
+            return d
+    return days[lead_days] if lead_days < len(days) else None
+
+
+def collect_snapshots(lead_days: int, db_path: str = DB_PATH) -> dict:
+    """7ソース（国内3社 + 世界4数値予報モデル）の予報を封印保存する。
+    lead_days=0: 当日分（06:30 JST 実行）
+    lead_days=1: 翌日分（18:30 JST 実行）
+    """
+    now_jst = datetime.datetime.now(JST)
+    target_date = now_jst.date() + datetime.timedelta(days=lead_days)
+    target_str = target_date.isoformat()
+    issued_at = now_jst.isoformat(timespec="seconds")
+
+    saved_domestic = 0
+    saved_global = 0
+    errors = []
+
+    base_url = os.environ.get("WEATHER_API_BASE", WEATHER_API_BASE).rstrip("/")
+
+    with get_conn(db_path) as conn:
+        for city in CITIES:
+            cid = city["id"]
+
+            # 1) 国内3サイト（既存 weather-compare のパーサーをそのまま再利用）
+            try:
+                api_url = f"{base_url}/api/weather?city={cid}"
+                payload = _get_json(api_url, timeout=25)
+                sources = payload.get("sources") or {}
+                for src_id in ("weathernews", "yahoo", "tenki"):
+                    sdata = sources.get(src_id) or {}
+                    if not sdata.get("ok"):
+                        continue
+                    day = _pick_day_entry(sdata.get("days") or [], target_date, lead_days)
+                    if not day:
+                        continue
+                    tmax = _safe_float(day.get("high"))
+                    tmin = _safe_float(day.get("low"))
+                    pprob = _max_precip_prob(day.get("precip"))
+                    wcode = day.get("weather") or None
+                    conn.execute(
+                        """
+                        INSERT INTO forecast_snapshots
+                        (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_prob, weather_code, is_bootstrap)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                        ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                            issued_at=excluded.issued_at,
+                            tmax=COALESCE(excluded.tmax, tmax),
+                            tmin=COALESCE(excluded.tmin, tmin),
+                            precip_prob=COALESCE(excluded.precip_prob, precip_prob),
+                            weather_code=COALESCE(excluded.weather_code, weather_code),
+                            is_bootstrap=0
+                        """,
+                        (cid, target_str, lead_days, src_id, issued_at, tmax, tmin, pprob, wcode),
+                    )
+                    saved_domestic += 1
+            except Exception as e:
+                errors.append(f"domestic:{cid}:{e}")
+
+            # 2) 世界4数値予報モデル（Open-Meteo）
+            try:
+                om_url = (
+                    "https://api.open-meteo.com/v1/forecast"
+                    f"?latitude={city['lat']}&longitude={city['lon']}"
+                    "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,"
+                    "precipitation_probability_max,weather_code,wind_speed_10m_max,"
+                    "wind_direction_10m_dominant,relative_humidity_2m_mean,pressure_msl_mean"
+                    f"&models={','.join(GLOBAL_MODELS)}"
+                    "&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=3"
+                )
+                om = _get_json(om_url, timeout=20)
+                daily = om.get("daily") or {}
+                dates = daily.get("time") or []
+                if target_str not in dates:
+                    raise ValueError(f"{target_str} not in {dates}")
+                idx = dates.index(target_str)
+
+                def pick(prefix, model):
+                    arr = daily.get(f"{prefix}_{model}")
+                    if arr is None and len(GLOBAL_MODELS) == 1:
+                        arr = daily.get(prefix)
+                    if not arr or idx >= len(arr):
+                        return None
+                    return _safe_float(arr[idx])
+
+                for model in GLOBAL_MODELS:
+                    tmax = pick("temperature_2m_max", model)
+                    tmin = pick("temperature_2m_min", model)
+                    pmm = pick("precipitation_sum", model)
+                    pprob = pick("precipitation_probability_max", model)
+                    wcode_num = pick("weather_code", model)
+                    ws = pick("wind_speed_10m_max", model)
+                    wd = pick("wind_direction_10m_dominant", model)
+                    hum = pick("relative_humidity_2m_mean", model)
+                    pres = pick("pressure_msl_mean", model)
+                    if tmax is None and tmin is None and pmm is None:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO forecast_snapshots
+                        (city_id, target_date, lead_days, source_id, issued_at,
+                         tmax, tmin, precip_prob, precip_mm, weather_code,
+                         wind_speed, wind_dir, humidity, pressure, is_bootstrap)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                        ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                            issued_at=excluded.issued_at,
+                            tmax=excluded.tmax,
+                            tmin=excluded.tmin,
+                            precip_prob=excluded.precip_prob,
+                            precip_mm=excluded.precip_mm,
+                            weather_code=excluded.weather_code,
+                            wind_speed=excluded.wind_speed,
+                            wind_dir=excluded.wind_dir,
+                            humidity=excluded.humidity,
+                            pressure=excluded.pressure,
+                            is_bootstrap=0
+                        """,
+                        (
+                            cid, target_str, lead_days, model, issued_at,
+                            tmax, tmin, pprob, pmm,
+                            str(int(wcode_num)) if wcode_num is not None else None,
+                            ws, wd, hum, pres,
+                        ),
+                    )
+                    saved_global += 1
+            except Exception as e:
+                errors.append(f"global:{cid}:{e}")
+
+            time.sleep(0.35)
+
+    return {
+        "target_date": target_str,
+        "lead_days": lead_days,
+        "saved_domestic": saved_domestic,
+        "saved_global": saved_global,
+        "errors": errors,
+    }
+
+
+def _fetch_amedas_day(station_id: str, obs_date: datetime.date) -> dict | None:
+    """気象庁アメダス公式 point JSON を1日分(00:10〜24:00 JST)正確に日次集計する。
+    ※ 気象庁定義に従い、当日00:00の precipitation1h/sun1h は前日23:00-24:00分なので除外し、
+      翌日00:00(next_ymd_00.json 内の next_ymd000000)を当日23:00-24:00分として算入する。
+    """
+    ymd = obs_date.strftime("%Y%m%d")
+    next_ymd = (obs_date + datetime.timedelta(days=1)).strftime("%Y%m%d")
+    next_midnight = f"{next_ymd}000000"
+    this_midnight = f"{ymd}000000"
+
+    temps = []
+    precip_1h = []
+    sun_1h = []
+    hum = []
+    pres = []
+
+    blocks = [(ymd, hh) for hh in ("00", "03", "06", "09", "12", "15", "18", "21")]
+    blocks.append((next_ymd, "00"))
+
+    for b_ymd, hh in blocks:
+        url = f"https://www.jma.go.jp/bosai/amedas/data/point/{station_id}/{b_ymd}_{hh}.json"
+        try:
+            block = _get_json(url, timeout=12)
+        except Exception:
+            continue
+        for ts, row in block.items():
+            # 対象範囲: obs_date 00:10 〜 next_day 00:00 (24:00)
+            is_in_day = (ts.startswith(ymd) and ts != this_midnight) or (ts == next_midnight)
+            if not is_in_day:
+                continue
+            t = row.get("temp")
+            if isinstance(t, list) and t[0] is not None:
+                temps.append(float(t[0]))
+            # precipitation1h / sun1h は正時 (:00) のみ (01:00..24:00 のちょうど24時間)
+            if ts[10:12] == "00":
+                p = row.get("precipitation1h")
+                if isinstance(p, list) and p[0] is not None:
+                    precip_1h.append(float(p[0]))
+                s = row.get("sun1h")
+                if isinstance(s, list) and s[0] is not None:
+                    sun_1h.append(float(s[0]))
+            h = row.get("humidity")
+            if isinstance(h, list) and h[0] is not None:
+                hum.append(float(h[0]))
+            pr = row.get("normalPressure")
+            if isinstance(pr, list) and pr[0] is not None:
+                pres.append(float(pr[0]))
+
+    if not temps:
+        return None
+    psum = round(sum(precip_1h), 1) if precip_1h else 0.0
+    return {
+        "obs_tmax": round(max(temps), 1),
+        "obs_tmin": round(min(temps), 1),
+        "obs_precip_sum": psum,
+        "obs_rain_1mm": 1 if psum >= 1.0 else 0,
+        "obs_sun_hours": round(sum(sun_1h), 2) if sun_1h else None,
+        "obs_humidity": round(sum(hum) / len(hum), 1) if hum else None,
+        "obs_pressure": round(sum(pres) / len(pres), 1) if pres else None,
+    }
+
+
+def collect_amedas_for_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
+    obs_str = obs_date.isoformat()
+    now_str = datetime.datetime.now(JST).isoformat(timespec="seconds")
+    saved = 0
+    errors = []
+
+    with get_conn(db_path) as conn:
+        for city in CITIES:
+            try:
+                rec = _fetch_amedas_day(city["station_id"], obs_date)
+                if not rec:
+                    continue
+                if city.get("fallback_station") and (rec["obs_pressure"] is None or rec["obs_humidity"] is None):
+                    fb = _fetch_amedas_day(city["fallback_station"], obs_date)
+                    if fb:
+                        if rec["obs_humidity"] is None:
+                            rec["obs_humidity"] = fb["obs_humidity"]
+                        if rec["obs_pressure"] is None:
+                            rec["obs_pressure"] = fb["obs_pressure"]
+                        if rec["obs_sun_hours"] is None:
+                            rec["obs_sun_hours"] = fb["obs_sun_hours"]
+
+                conn.execute(
+                    """
+                    INSERT INTO amedas_observations
+                    (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum,
+                     obs_rain_1mm, obs_sun_hours, obs_humidity, obs_pressure, source_kind, fetched_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'amedas_point', ?)
+                    ON CONFLICT(city_id, obs_date) DO UPDATE SET
+                        station_id=excluded.station_id,
+                        obs_tmax=excluded.obs_tmax,
+                        obs_tmin=excluded.obs_tmin,
+                        obs_precip_sum=excluded.obs_precip_sum,
+                        obs_rain_1mm=excluded.obs_rain_1mm,
+                        obs_sun_hours=excluded.obs_sun_hours,
+                        obs_humidity=excluded.obs_humidity,
+                        obs_pressure=excluded.obs_pressure,
+                        source_kind='amedas_point',
+                        fetched_at=excluded.fetched_at
+                    """,
+                    (
+                        city["id"], obs_str, city["station_id"],
+                        rec["obs_tmax"], rec["obs_tmin"], rec["obs_precip_sum"],
+                        rec["obs_rain_1mm"], rec["obs_sun_hours"],
+                        rec["obs_humidity"], rec["obs_pressure"], now_str,
+                    ),
+                )
+                saved += 1
+            except Exception as e:
+                errors.append(f"{city['id']}:{e}")
+            time.sleep(0.2)
+
+    score_res = score_date(obs_date, db_path=db_path)
+    return {"obs_date": obs_str, "saved": saved, "errors": errors, "scored": score_res["scored"]}
+
+
+def _source_rain_prob_01(precip_prob, precip_mm) -> float | None:
+    """比較・Brier計算用に降水確率(0..1)へ正規化"""
+    if precip_prob is not None:
+        return max(0.0, min(1.0, float(precip_prob) / 100.0))
+    if precip_mm is not None:
+        # 数値予報モデルの降水量(mm) -> 1mm以上確率のシンプル事前変換
+        mm = float(precip_mm)
+        if mm >= 3.0:
+            return 0.85
+        if mm >= 1.0:
+            return 0.65
+        if mm >= 0.3:
+            return 0.35
+        return 0.10
+    return None
+
+
+def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
+    """指定日のアメダス実測値を使って、全ソース＋独自AIを横並びで採点する。"""
+    obs_str = obs_date.isoformat()
+    scored = 0
+    with get_conn(db_path) as conn:
+        obs_rows = conn.execute(
+            "SELECT * FROM amedas_observations WHERE obs_date = ?", (obs_str,)
+        ).fetchall()
+        obs_map = {r["city_id"]: r for r in obs_rows}
+
+        for cid, obs in obs_map.items():
+            y_tmax = obs["obs_tmax"]
+            y_tmin = obs["obs_tmin"]
+            y_rain = obs["obs_rain_1mm"]
+
+            # 1) 7ソース
+            snaps = conn.execute(
+                "SELECT * FROM forecast_snapshots WHERE city_id = ? AND target_date = ?",
+                (cid, obs_str),
+            ).fetchall()
+            for s in snaps:
+                ae_max = round(abs(s["tmax"] - y_tmax), 3) if (s["tmax"] is not None and y_tmax is not None) else None
+                ae_min = round(abs(s["tmin"] - y_tmin), 3) if (s["tmin"] is not None and y_tmin is not None) else None
+                p = _source_rain_prob_01(s["precip_prob"], s["precip_mm"])
+                hit = None
+                brier = None
+                if p is not None and y_rain is not None:
+                    pred_bin = 1 if p >= 0.5 else 0
+                    hit = 1 if pred_bin == int(y_rain) else 0
+                    brier = round((p - float(y_rain)) ** 2, 4)
+
+                conn.execute(
+                    """
+                    INSERT INTO daily_scores
+                    (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin,
+                     rain_pred_prob, rain_hit, brier_score)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                        abs_err_tmax=excluded.abs_err_tmax,
+                        abs_err_tmin=excluded.abs_err_tmin,
+                        rain_pred_prob=excluded.rain_pred_prob,
+                        rain_hit=excluded.rain_hit,
+                        brier_score=excluded.brier_score
+                    """,
+                    (cid, obs_str, s["lead_days"], s["source_id"], ae_max, ae_min, p, hit, brier),
+                )
+                scored += 1
+
+            # 2) 独自AI (ai_blend)
+            preds = conn.execute(
+                "SELECT * FROM ai_predictions WHERE city_id = ? AND target_date = ?",
+                (cid, obs_str),
+            ).fetchall()
+            for pr in preds:
+                ae_max = round(abs(pr["pred_tmax"] - y_tmax), 3) if (pr["pred_tmax"] is not None and y_tmax is not None) else None
+                ae_min = round(abs(pr["pred_tmin"] - y_tmin), 3) if (pr["pred_tmin"] is not None and y_tmin is not None) else None
+                p = (pr["pred_rain_prob"] / 100.0) if pr["pred_rain_prob"] is not None else None
+                hit = None
+                brier = None
+                if p is not None and y_rain is not None:
+                    hit = 1 if (1 if p >= 0.5 else 0) == int(y_rain) else 0
+                    brier = round((p - float(y_rain)) ** 2, 4)
+                conn.execute(
+                    """
+                    INSERT INTO daily_scores
+                    (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin,
+                     rain_pred_prob, rain_hit, brier_score)
+                    VALUES (?, ?, ?, 'ai_blend', ?, ?, ?, ?, ?)
+                    ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                        abs_err_tmax=excluded.abs_err_tmax,
+                        abs_err_tmin=excluded.abs_err_tmin,
+                        rain_pred_prob=excluded.rain_pred_prob,
+                        rain_hit=excluded.rain_hit,
+                        brier_score=excluded.brier_score
+                    """,
+                    (cid, obs_str, pr["lead_days"], ae_max, ae_min, p, hit, brier),
+                )
+                scored += 1
+
+    return {"obs_date": obs_str, "scored": scored}
+
+
+def _parse_jma_cell_num(s: str) -> float | None:
+    s = re.sub(r"<[^>]+>", "", s).replace(")", "").replace("]", "").replace("#", "").replace("*", "").strip()
+    if not s or s in ("--", "×", "///"):
+        return None
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group(0)) if m else None
+
+
+def _fetch_jma_daily_s1_month(prec_no: str, block_no: str, year: int, month: int) -> list[dict]:
+    url = (
+        f"https://www.data.jma.go.jp/stats/etrn/view/daily_s1.php"
+        f"?prec_no={prec_no}&block_no={block_no}&year={year}&month={month}&day=&view="
+    )
+    html = _get_text(url, timeout=20)
+    rows = re.findall(r'<tr class="mtx"[^>]*>(.*?)</tr>', html, re.S)
+    out = []
+    for r in rows:
+        cols = re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)
+        if len(cols) < 17:
+            continue
+        day_num = _parse_jma_cell_num(cols[0])
+        if day_num is None or not (1 <= int(day_num) <= 31):
+            continue
+        try:
+            d = datetime.date(year, month, int(day_num))
+        except ValueError:
+            continue
+        precip_raw = re.sub(r"<[^>]+>", "", cols[3]).strip()
+        if precip_raw in ("--", ""):
+            precip_sum = 0.0
+        else:
+            val = _parse_jma_cell_num(cols[3])
+            precip_sum = val if val is not None else 0.0
+        tmax = _parse_jma_cell_num(cols[7])
+        tmin = _parse_jma_cell_num(cols[8])
+        hum = _parse_jma_cell_num(cols[9])
+        pres = _parse_jma_cell_num(cols[2])
+        sun = _parse_jma_cell_num(cols[16])
+        if tmax is None and tmin is None:
+            continue
+        out.append({
+            "obs_date": d.isoformat(),
+            "obs_tmax": tmax,
+            "obs_tmin": tmin,
+            "obs_precip_sum": round(precip_sum, 1),
+            "obs_rain_1mm": 1 if precip_sum >= 1.0 else 0,
+            "obs_sun_hours": sun,
+            "obs_humidity": hum,
+            "obs_pressure": pres,
+        })
+    return out
+
+
+def bootstrap_history(days: int = 365, city_ids: list[str] | None = None, db_path: str = DB_PATH) -> dict:
+    """初日v1ブートストラップ:
+    - 正解データ: 気象庁公式 daily_s1.php（ERA5再解析の身内びいきを完全回避！）
+    - 過去予報: Open-Meteo previous-runs-api（世界4モデルの previous_day1 予報）
+    """
+    today = datetime.datetime.now(JST).date()
+    start_date = today - datetime.timedelta(days=days)
+    end_date = today - datetime.timedelta(days=1)
+    now_str = datetime.datetime.now(JST).isoformat(timespec="seconds")
+
+    target_cities = [c for c in CITIES if not city_ids or c["id"] in city_ids]
+    months = []
+    cur = datetime.date(start_date.year, start_date.month, 1)
+    while cur <= end_date:
+        months.append((cur.year, cur.month))
+        if cur.month == 12:
+            cur = datetime.date(cur.year + 1, 1, 1)
+        else:
+            cur = datetime.date(cur.year, cur.month + 1, 1)
+
+    total_obs = 0
+    total_snaps = 0
+    errors = []
+
+    with get_conn(db_path) as conn:
+        # 1) 気象庁公式観測値を月ごとにキャッシュ取得（大阪と尼崎は同じ気象台なので重複取得しない）
+        s1_cache = {}
+        for city in target_cities:
+            key = (city["prec_no"], city["block_no"])
+            if key not in s1_cache:
+                recs = []
+                for y, m in months:
+                    try:
+                        recs.extend(_fetch_jma_daily_s1_month(key[0], key[1], y, m))
+                    except Exception as e:
+                        errors.append(f"s1:{key}:{y}-{m}:{e}")
+                    time.sleep(0.15)
+                s1_cache[key] = recs
+
+            for rec in s1_cache[key]:
+                if not (start_date.isoformat() <= rec["obs_date"] <= end_date.isoformat()):
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO amedas_observations
+                    (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum,
+                     obs_rain_1mm, obs_sun_hours, obs_humidity, obs_pressure, source_kind, fetched_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'jma_daily_s1', ?)
+                    """,
+                    (
+                        city["id"], rec["obs_date"], f"s1_{city['block_no']}",
+                        rec["obs_tmax"], rec["obs_tmin"], rec["obs_precip_sum"],
+                        rec["obs_rain_1mm"], rec["obs_sun_hours"],
+                        rec["obs_humidity"], rec["obs_pressure"], now_str,
+                    ),
+                )
+                total_obs += 1
+
+        # 2) Open-Meteo previous-runs-api（世界4モデルの1日前予報を日次集計）
+        #    90日ずつ分割してリクエスト負荷・タイムアウトを回避
+        chunks = []
+        c_start = start_date
+        while c_start <= end_date:
+            c_end = min(end_date, c_start + datetime.timedelta(days=89))
+            chunks.append((c_start, c_end))
+            c_start = c_end + datetime.timedelta(days=1)
+
+        for city in target_cities:
+            cid = city["id"]
+            for cs, ce in chunks:
+                url = (
+                    "https://previous-runs-api.open-meteo.com/v1/forecast"
+                    f"?latitude={city['lat']}&longitude={city['lon']}"
+                    "&hourly=temperature_2m_previous_day1,precipitation_previous_day1"
+                    f"&models={','.join(GLOBAL_MODELS)}"
+                    f"&timezone=Asia%2FTokyo&start_date={cs.isoformat()}&end_date={ce.isoformat()}"
+                )
+                try:
+                    data = _get_json(url, timeout=30)
+                except Exception as e:
+                    errors.append(f"prev:{cid}:{cs}:{e}")
+                    continue
+
+                hourly = data.get("hourly") or {}
+                times = hourly.get("time") or []
+                for model in GLOBAL_MODELS:
+                    t_arr = hourly.get(f"temperature_2m_previous_day1_{model}") or []
+                    p_arr = hourly.get(f"precipitation_previous_day1_{model}") or []
+                    by_day_t = {}
+                    by_day_p = {}
+                    for i, ts in enumerate(times):
+                        day_str = ts[:10]
+                        if i < len(t_arr) and t_arr[i] is not None:
+                            by_day_t.setdefault(day_str, []).append(float(t_arr[i]))
+                        if i < len(p_arr) and p_arr[i] is not None:
+                            by_day_p.setdefault(day_str, []).append(float(p_arr[i]))
+
+                    for day_str in sorted(set(by_day_t) | set(by_day_p)):
+                        ts_list = by_day_t.get(day_str) or []
+                        ps_list = by_day_p.get(day_str) or []
+                        if not ts_list:
+                            continue
+                        tmax = round(max(ts_list), 1)
+                        tmin = round(min(ts_list), 1)
+                        pmm = round(sum(ps_list), 1) if ps_list else None
+                        # lead_days=0, 1 両方のブートストラップ土台として保存（本収集データが来たら絶対に上書きしない）
+                        for ld in (0, 1):
+                            conn.execute(
+                                """
+                                INSERT OR IGNORE INTO forecast_snapshots
+                                (city_id, target_date, lead_days, source_id, issued_at,
+                                 tmax, tmin, precip_mm, is_bootstrap)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                                """,
+                                (cid, day_str, ld, model, f"{day_str}T00:00:00+09:00", tmax, tmin, pmm),
+                            )
+                            total_snaps += 1
+                time.sleep(0.25)
+
+    # 3) 直近10日分を公式アメダス point JSON で上書きして最新化
+    for d_ago in range(1, 10):
+        obs_d = today - datetime.timedelta(days=d_ago)
+        collect_amedas_for_date(obs_d, db_path=db_path)
+
+    return {
+        "cities": len(target_cities),
+        "days": days,
+        "total_obs_rows": total_obs,
+        "total_snap_rows": total_snaps,
+        "errors": errors[:20],
+    }

@@ -1,0 +1,508 @@
+import datetime
+import json
+import math
+import pickle
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.preprocessing import StandardScaler
+
+from config import ALL_SOURCES, CITIES, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS
+from db import get_conn
+
+JST = ZoneInfo("Asia/Tokyo")
+
+try:
+    import lightgbm as lgb
+    HAS_LGBM = True
+except Exception:
+    HAS_LGBM = False
+
+
+def _doy_sincos(date_str: str) -> tuple[float, float]:
+    d = datetime.date.fromisoformat(date_str)
+    doy = d.timetuple().tm_yday
+    ang = 2.0 * math.pi * doy / 365.25
+    return math.sin(ang), math.cos(ang)
+
+
+def _load_dataset(conn, city_id: str, lead_days: int) -> list[dict]:
+    obs_rows = conn.execute(
+        "SELECT * FROM amedas_observations WHERE city_id = ? ORDER BY obs_date ASC",
+        (city_id,),
+    ).fetchall()
+    if not obs_rows:
+        return []
+    snaps = conn.execute(
+        "SELECT * FROM forecast_snapshots WHERE city_id = ? AND lead_days = ?",
+        (city_id, lead_days),
+    ).fetchall()
+    by_date: dict[str, dict] = {}
+    for s in snaps:
+        by_date.setdefault(s["target_date"], {})[s["source_id"]] = dict(s)
+
+    records = []
+    for o in obs_rows:
+        d = o["obs_date"]
+        smap = by_date.get(d)
+        if not smap:
+            continue
+        records.append({
+            "date": d,
+            "obs_tmax": o["obs_tmax"],
+            "obs_tmin": o["obs_tmin"],
+            "obs_rain_1mm": o["obs_rain_1mm"],
+            "obs_precip_sum": o["obs_precip_sum"],
+            "snaps": smap,
+        })
+    return records
+
+
+def _count_domestic_days(records: list[dict]) -> int:
+    return sum(
+        1 for r in records
+        if any(s in r["snaps"] and not r["snaps"][s].get("is_bootstrap") for s in DOMESTIC_SOURCES)
+    )
+
+
+def _build_features_for_record(smap: dict, date_str: str, target: str, feature_sources: list[str]) -> tuple[np.ndarray | None, dict]:
+    """欠損ソースがある場合は利用可能ソースの平均で安全補完し、特徴量ベクトルを作る。"""
+    raw_vals = []
+    present = {}
+    for src in feature_sources:
+        s = smap.get(src)
+        if not s:
+            continue
+        if target == "tmax":
+            v = s.get("tmax")
+        elif target == "tmin":
+            v = s.get("tmin")
+        else:
+            pprob = s.get("precip_prob")
+            pmm = s.get("precip_mm")
+            if pprob is not None:
+                v = float(pprob) / 100.0
+            elif pmm is not None:
+                # 0〜1 の対数スケール特徴量
+                v = min(1.0, math.log1p(max(0.0, float(pmm))) / math.log1p(25.0))
+            else:
+                v = None
+        if v is not None:
+            fv = float(v)
+            raw_vals.append(fv)
+            present[src] = fv
+
+    if not raw_vals:
+        return None, {}
+
+    mean_v = float(np.mean(raw_vals))
+    std_v = float(np.std(raw_vals)) if len(raw_vals) > 1 else 0.0
+    sin_d, cos_d = _doy_sincos(date_str)
+
+    feats = [present.get(src, mean_v) for src in feature_sources]
+    feats.extend([mean_v, std_v, sin_d, cos_d])
+    return np.array(feats, dtype=np.float64), present
+
+
+def _has_domestic_real(record: dict) -> bool:
+    return any(
+        s in record["snaps"] and not record["snaps"][s].get("is_bootstrap")
+        for s in DOMESTIC_SOURCES
+    )
+
+
+def _fit_and_eval_target(records: list[dict], target: str, stage: str, feature_sources: list[str]):
+    """時間順ホールドアウト（直近30日を未見テスト）で学習・評価を行う。"""
+    # v2/v3 で国内3サイト実データが十分ある場合、ブートストラップ行による希釈を防ぐ
+    use_records = records
+    if stage in ("v2", "v3"):
+        dom_only = [r for r in records if _has_domestic_real(r)]
+        if len(dom_only) >= 60:
+            use_records = dom_only
+
+    X_list, y_list, d_list, is_dom_list = [], [], [], []
+    y_key = "obs_tmax" if target == "tmax" else ("obs_tmin" if target == "tmin" else "obs_rain_1mm")
+    for r in use_records:
+        y = r.get(y_key)
+        if y is None:
+            continue
+        x, _ = _build_features_for_record(r["snaps"], r["date"], target, feature_sources)
+        if x is None:
+            continue
+        X_list.append(x)
+        y_list.append(float(y))
+        d_list.append(r["date"])
+        is_dom_list.append(_has_domestic_real(r))
+
+    n = len(X_list)
+    if n < 20:
+        return None
+
+    X = np.vstack(X_list)
+    y = np.array(y_list, dtype=np.float64)
+
+    val_n = min(30, max(10, n // 5))
+    split = n - val_n
+    X_tr, y_tr = X[:split], y[:split]
+    X_va, y_va = X[split:], y[split:]
+
+    # 時間減衰重み（v2/v3: 直近60日 & 国内3サイト実測あり行を重視）
+    if stage in ("v2", "v3"):
+        age_days = np.arange(split - 1, -1, -1, dtype=np.float64)
+        sample_w = np.exp(-age_days / 60.0)
+        sample_w = np.maximum(sample_w, 0.2)
+        dom_boost = np.array([4.0 if f else 1.0 for f in is_dom_list[:split]], dtype=np.float64)
+        sample_w = sample_w * dom_boost
+    else:
+        sample_w = np.ones(split, dtype=np.float64)
+
+    scaler = StandardScaler()
+    X_tr_s = scaler.fit_transform(X_tr)
+    X_va_s = scaler.transform(X_va)
+
+    if target in ("tmax", "tmin"):
+        linear_model = Ridge(alpha=5.0)
+        linear_model.fit(X_tr_s, y_tr, sample_weight=sample_w)
+        pred_lin = linear_model.predict(X_va_s)
+
+        lgb_model = None
+        if stage == "v3" and HAS_LGBM and split >= 180:
+            lgb_model = lgb.LGBMRegressor(
+                n_estimators=120, learning_rate=0.05, num_leaves=15,
+                subsample_for_bin=2000, verbose=-1,
+            )
+            lgb_model.fit(X_tr, y_tr, sample_weight=sample_w)
+            pred_va = 0.6 * pred_lin + 0.4 * lgb_model.predict(X_va)
+        else:
+            pred_va = pred_lin
+
+        val_mae = float(np.mean(np.abs(pred_va - y_va)))
+        val_brier = None
+        val_preds = {d_list[split + i]: float(pred_va[i]) for i in range(val_n)}
+
+        # ソースごとの相対信頼重み（正の寄与を優先して可視化）
+        raw_coefs = linear_model.coef_[:len(feature_sources)]
+        pos_coefs = np.maximum(0.0, raw_coefs)
+        coefs = pos_coefs if float(np.sum(pos_coefs)) > 1e-6 else np.abs(raw_coefs)
+        csum = float(np.sum(coefs))
+        weights_norm = {
+            s: round(float(c / csum), 3) if csum > 0 else round(1.0 / len(feature_sources), 3)
+            for s, c in zip(feature_sources, coefs)
+        }
+        artifact = {
+            "kind": "reg",
+            "scaler": scaler,
+            "linear": linear_model,
+            "lgb": lgb_model,
+            "residual_std": float(np.std(pred_va - y_va)),
+        }
+    else:
+        if len(np.unique(y_tr)) < 2:
+            return None
+        try:
+            clf = LogisticRegression(alpha=2.0, max_iter=500)
+        except TypeError:
+            clf = LogisticRegression(C=0.5, max_iter=500)
+        clf.fit(X_tr_s, y_tr.astype(int), sample_weight=sample_w)
+        prob_lin = clf.predict_proba(X_va_s)[:, 1]
+
+        lgb_model = None
+        if stage == "v3" and HAS_LGBM and split >= 180:
+            lgb_model = lgb.LGBMClassifier(
+                n_estimators=120, learning_rate=0.05, num_leaves=15, verbose=-1,
+            )
+            lgb_model.fit(X_tr, y_tr.astype(int), sample_weight=sample_w)
+            prob_va = 0.6 * prob_lin + 0.4 * lgb_model.predict_proba(X_va)[:, 1]
+        else:
+            prob_va = prob_lin
+
+        val_brier = float(np.mean((prob_va - y_va) ** 2))
+        val_mae = None
+        val_preds = {d_list[split + i]: float(prob_va[i]) for i in range(val_n)}
+
+        raw_coefs = clf.coef_[0][:len(feature_sources)]
+        pos_coefs = np.maximum(0.0, raw_coefs)
+        coefs = pos_coefs if float(np.sum(pos_coefs)) > 1e-6 else np.abs(raw_coefs)
+        csum = float(np.sum(coefs))
+        weights_norm = {
+            s: round(float(c / csum), 3) if csum > 0 else round(1.0 / len(feature_sources), 3)
+            for s, c in zip(feature_sources, coefs)
+        }
+        artifact = {
+            "kind": "clf",
+            "scaler": scaler,
+            "linear": clf,
+            "lgb": lgb_model,
+        }
+
+    return {
+        "stage": stage,
+        "features": feature_sources,
+        "weights_norm": weights_norm,
+        "train_samples": int(split),
+        "val_samples": int(val_n),
+        "val_mae": round(val_mae, 4) if val_mae is not None else None,
+        "val_brier": round(val_brier, 4) if val_brier is not None else None,
+        "artifact_blob": pickle.dumps(artifact),
+        "val_dates": (d_list[split], d_list[-1]),
+        "val_preds": val_preds,
+    }
+
+
+def _eval_existing_on_window(blob: bytes, feature_sources: list[str], records: list[dict], target: str, val_start: str, val_end: str) -> float | None:
+    try:
+        art = pickle.loads(blob)
+    except Exception:
+        return None
+    y_key = "obs_tmax" if target == "tmax" else ("obs_tmin" if target == "tmin" else "obs_rain_1mm")
+    errs = []
+    for r in records:
+        if not (val_start <= r["date"] <= val_end):
+            continue
+        y = r.get(y_key)
+        if y is None:
+            continue
+        x, _ = _build_features_for_record(r["snaps"], r["date"], target, feature_sources)
+        if x is None:
+            continue
+        xs = art["scaler"].transform(x.reshape(1, -1))
+        if art["kind"] == "reg":
+            p = float(art["linear"].predict(xs)[0])
+            if art.get("lgb") is not None:
+                p = 0.6 * p + 0.4 * float(art["lgb"].predict(x.reshape(1, -1))[0])
+            errs.append(abs(p - float(y)))
+        else:
+            p = float(art["linear"].predict_proba(xs)[0, 1])
+            if art.get("lgb") is not None:
+                p = 0.6 * p + 0.4 * float(art["lgb"].predict_proba(x.reshape(1, -1))[0, 1])
+            errs.append((p - float(y)) ** 2)
+    return float(np.mean(errs)) if errs else None
+
+
+def train_all_cities(db_path: str = DB_PATH, force_promote: bool = False) -> dict:
+    """全11都市×(tmax,tmin,rain)×(lead 0,1) のShadowモデルを学習し、
+    直近30日未見ホールドアウトで現行Activeより改善した場合のみ自動昇格させる。
+    """
+    now_str = datetime.datetime.now(JST).isoformat(timespec="seconds")
+    promoted = 0
+    kept = 0
+    skipped = 0
+
+    with get_conn(db_path) as conn:
+        for city in CITIES:
+            cid = city["id"]
+            for lead_days in (0, 1):
+                records = _load_dataset(conn, cid, lead_days)
+                if len(records) < 20:
+                    skipped += 3
+                    continue
+                dom_days = _count_domestic_days(records)
+                if dom_days >= 180 and HAS_LGBM:
+                    stage = "v3"
+                    feats = ALL_SOURCES
+                elif dom_days >= 30:
+                    stage = "v2"
+                    feats = ALL_SOURCES
+                else:
+                    stage = "v1"
+                    feats = GLOBAL_MODELS
+
+                val_preds_by_target: dict[str, dict[str, float]] = {}
+                for target in ("tmax", "tmin", "rain"):
+                    res = _fit_and_eval_target(records, target, stage, feats)
+                    if res is None:
+                        skipped += 1
+                        continue
+                    val_preds_by_target[target] = res.get("val_preds") or {}
+
+                    active_row = conn.execute(
+                        """
+                        SELECT * FROM model_versions
+                        WHERE city_id = ? AND target = ? AND lead_days = ? AND is_active = 1
+                        ORDER BY id DESC LIMIT 1
+                        """,
+                        (cid, target, lead_days),
+                    ).fetchone()
+
+                    should_promote = False
+                    note = ""
+                    if active_row is None or force_promote:
+                        should_promote = True
+                        note = "initial_active" if active_row is None else "force_promote"
+                    else:
+                        old_feats = json.loads(active_row["features_json"])
+                        old_metric = _eval_existing_on_window(
+                            active_row["artifact_blob"], old_feats, records, target,
+                            res["val_dates"][0], res["val_dates"][1],
+                        )
+                        new_metric = res["val_brier"] if target == "rain" else res["val_mae"]
+                        if old_metric is None or (new_metric is not None and new_metric < old_metric - 1e-4):
+                            should_promote = True
+                            note = f"improved {old_metric:.4f}->{new_metric:.4f}" if old_metric is not None else "no_old_metric"
+                        else:
+                            note = f"kept active {old_metric:.4f} vs shadow {new_metric:.4f}"
+
+                    if should_promote:
+                        conn.execute(
+                            "UPDATE model_versions SET is_active = 0 WHERE city_id = ? AND target = ? AND lead_days = ? AND is_active = 1",
+                            (cid, target, lead_days),
+                        )
+                        promoted += 1
+                    else:
+                        kept += 1
+
+                    conn.execute(
+                        """
+                        INSERT INTO model_versions
+                        (city_id, target, lead_days, stage, features_json, weights_json,
+                         artifact_blob, train_samples, val_samples, val_mae, val_brier,
+                         is_active, promoted_note, trained_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            cid, target, lead_days, res["stage"],
+                            json.dumps(res["features"], ensure_ascii=False),
+                            json.dumps(res["weights_norm"], ensure_ascii=False),
+                            res["artifact_blob"],
+                            res["train_samples"], res["val_samples"],
+                            res["val_mae"], res["val_brier"],
+                            1 if should_promote else 0, note, now_str,
+                        ),
+                    )
+
+                # 直近30日未見ホールドアウト（リークゼロ）の ai_blend 成績を INSERT OR IGNORE で記録
+                # （本番封印済みの live ai_predictions スコアは決して上書きしない）
+                obs_by_d = {r["date"]: r for r in records}
+                val_dates_all = set()
+                for mp in val_preds_by_target.values():
+                    val_dates_all.update(mp.keys())
+                for d_str in sorted(val_dates_all):
+                    obs = obs_by_d.get(d_str)
+                    if not obs:
+                        continue
+                    ptmax = val_preds_by_target.get("tmax", {}).get(d_str)
+                    ptmin = val_preds_by_target.get("tmin", {}).get(d_str)
+                    prain = val_preds_by_target.get("rain", {}).get(d_str)
+                    ae_max = round(abs(ptmax - obs["obs_tmax"]), 3) if (ptmax is not None and obs["obs_tmax"] is not None) else None
+                    ae_min = round(abs(ptmin - obs["obs_tmin"]), 3) if (ptmin is not None and obs["obs_tmin"] is not None) else None
+                    hit = None
+                    brier = None
+                    if prain is not None and obs["obs_rain_1mm"] is not None:
+                        hit = 1 if (1 if prain >= 0.5 else 0) == int(obs["obs_rain_1mm"]) else 0
+                        brier = round((prain - float(obs["obs_rain_1mm"])) ** 2, 4)
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO daily_scores
+                        (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin,
+                         rain_pred_prob, rain_hit, brier_score)
+                        VALUES (?, ?, ?, 'ai_blend', ?, ?, ?, ?, ?)
+                        """,
+                        (cid, d_str, lead_days, ae_max, ae_min, prain, hit, brier),
+                    )
+
+    return {"promoted": promoted, "kept": kept, "skipped": skipped, "trained_at": now_str}
+
+
+def generate_predictions(lead_days: int, target_date: datetime.date | None = None, db_path: str = DB_PATH) -> dict:
+    """保存済みスナップショットから Active モデルで独自AI予報を生成して封印保存する。"""
+    now_jst = datetime.datetime.now(JST)
+    if target_date is None:
+        target_date = now_jst.date() + datetime.timedelta(days=lead_days)
+    target_str = target_date.isoformat()
+    gen_at = now_jst.isoformat(timespec="seconds")
+    generated = 0
+
+    with get_conn(db_path) as conn:
+        for city in CITIES:
+            cid = city["id"]
+            snaps = conn.execute(
+                "SELECT * FROM forecast_snapshots WHERE city_id = ? AND target_date = ? AND lead_days = ?",
+                (cid, target_str, lead_days),
+            ).fetchall()
+            if not snaps:
+                continue
+            smap = {s["source_id"]: dict(s) for s in snaps}
+
+            version_ids = {}
+            out = {}
+            weights_all = {}
+            stage = "v1"
+            spread_max = None
+
+            for target in ("tmax", "tmin", "rain"):
+                m = conn.execute(
+                    """
+                    SELECT * FROM model_versions
+                    WHERE city_id = ? AND target = ? AND lead_days = ? AND is_active = 1
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (cid, target, lead_days),
+                ).fetchone()
+                if not m:
+                    continue
+                feats = json.loads(m["features_json"])
+                art = pickle.loads(m["artifact_blob"])
+                x, present = _build_features_for_record(smap, target_str, target, feats)
+                if x is None:
+                    continue
+                xs = art["scaler"].transform(x.reshape(1, -1))
+                if art["kind"] == "reg":
+                    pred = float(art["linear"].predict(xs)[0])
+                    if art.get("lgb") is not None:
+                        pred = 0.6 * pred + 0.4 * float(art["lgb"].predict(x.reshape(1, -1))[0])
+                    out[target] = round(pred, 1)
+                    out[f"{target}_err"] = round(max(0.5, float(art.get("residual_std", 1.2))), 1)
+                    if target == "tmax" and len(present) >= 2:
+                        spread_max = float(np.std(list(present.values())))
+                else:
+                    prob = float(art["linear"].predict_proba(xs)[0, 1])
+                    if art.get("lgb") is not None:
+                        prob = 0.6 * prob + 0.4 * float(art["lgb"].predict_proba(x.reshape(1, -1))[0, 1])
+                    out["rain_prob"] = round(max(0.0, min(100.0, prob * 100.0)), 0)
+
+                version_ids[target] = m["id"]
+                weights_all[target] = json.loads(m["weights_json"])
+                stage = m["stage"]
+
+            if not out:
+                continue
+
+            # 信頼度（スプレッドが小さいほど high）
+            if spread_max is not None and spread_max <= 0.8:
+                conf = "high"
+            elif spread_max is not None and spread_max <= 1.8:
+                conf = "medium"
+            else:
+                conf = "medium" if len(smap) >= 4 else "low"
+
+            conn.execute(
+                """
+                INSERT INTO ai_predictions
+                (city_id, target_date, lead_days, model_version_ids_json,
+                 pred_tmax, pred_tmax_err, pred_tmin, pred_tmin_err,
+                 pred_rain_prob, confidence, weights_json, stage, generated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(city_id, target_date, lead_days) DO UPDATE SET
+                    model_version_ids_json=excluded.model_version_ids_json,
+                    pred_tmax=excluded.pred_tmax,
+                    pred_tmax_err=excluded.pred_tmax_err,
+                    pred_tmin=excluded.pred_tmin,
+                    pred_tmin_err=excluded.pred_tmin_err,
+                    pred_rain_prob=excluded.pred_rain_prob,
+                    confidence=excluded.confidence,
+                    weights_json=excluded.weights_json,
+                    stage=excluded.stage,
+                    generated_at=excluded.generated_at
+                """,
+                (
+                    cid, target_str, lead_days, json.dumps(version_ids),
+                    out.get("tmax"), out.get("tmax_err"),
+                    out.get("tmin"), out.get("tmin_err"),
+                    out.get("rain_prob"), conf,
+                    json.dumps(weights_all, ensure_ascii=False), stage, gen_at,
+                ),
+            )
+            generated += 1
+
+    return {"target_date": target_str, "lead_days": lead_days, "generated": generated}

@@ -93,9 +93,9 @@ fun SoraAITab(
                         }
                         when {
                             st.aiBriefing != null -> Text(st.aiBriefing, style = MaterialTheme.typography.bodyMedium)
-                            st.aiBriefingLoading -> Text("3社の予報と気圧変化を分析しています...", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            st.aiBriefingLoading -> Text("4社の予報と気圧変化を分析しています...", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             st.aiBriefingError != null -> Text("分析を取得できませんでした（${st.aiBriefingError}）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                            else -> Text("天気データ読み込み後に3社比較アドバイスを生成します。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            else -> Text("天気データ読み込み後に4社比較アドバイスを生成します。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                     }
                 }

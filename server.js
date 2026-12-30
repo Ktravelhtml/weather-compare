@@ -8,6 +8,10 @@ const { fetchArticle } = require('./lib/article');
 const { CITIES, getCity } = require('./lib/cities');
 
 const PORT = Number(process.env.PORT) || 3000;
+const AI_ENGINE_URL = (process.env.AI_ENGINE_URL || 'http://sorakurabe-ai:8090').replace(/\/+$/, '');
+const PRIVATE_AI_FORECAST_ENABLED = !['0', 'false', 'no'].includes(
+  String(process.env.PRIVATE_AI_FORECAST_ENABLED || 'true').toLowerCase()
+);
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 
 const MIME = {
@@ -134,6 +138,72 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await fetchArticle(target));
     } catch (e) {
       return sendJson(res, 400, { error: e?.message || String(e) });
+    }
+  }
+
+  if (pathname === '/api/ai-forecast') {
+    const city = getCity(url.searchParams.get('city'));
+    if (!PRIVATE_AI_FORECAST_ENABLED) {
+      return sendJson(res, 200, {
+        enabled: false,
+        city: { id: city.id, name: city.name },
+        forecasts: [],
+      });
+    }
+    try {
+      const r = await fetch(`${AI_ENGINE_URL}/ai-forecast?city=${encodeURIComponent(city.id)}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const body = await r.json();
+      return sendJson(res, r.status, body);
+    } catch (e) {
+      return sendJson(res, 503, { error: `AIエンジン接続エラー: ${e?.message || String(e)}` });
+    }
+  }
+
+  if (pathname === '/api/ai-full') {
+    if (!PRIVATE_AI_FORECAST_ENABLED) {
+      return sendJson(res, 200, { enabled: false });
+    }
+    const qs = new URLSearchParams();
+    for (const k of ['lat', 'lon', 'city']) {
+      const v = url.searchParams.get(k);
+      if (v !== null && v !== '') qs.set(k, v);
+    }
+    try {
+      const r = await fetch(`${AI_ENGINE_URL}/ai-full?${qs.toString()}`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = await r.json();
+      return sendJson(res, r.status, body);
+    } catch (e) {
+      return sendJson(res, 503, { enabled: false, error: `AIエンジン接続エラー: ${e?.message || String(e)}` });
+    }
+  }
+
+  if (pathname === '/api/scoreboard') {
+    const city = getCity(url.searchParams.get('city'));
+    const days = Number(url.searchParams.get('days')) || 30;
+    const lead = Number(url.searchParams.get('lead') ?? 1);
+    try {
+      const r = await fetch(
+        `${AI_ENGINE_URL}/scoreboard?city=${encodeURIComponent(city.id)}&days=${encodeURIComponent(days)}&lead=${encodeURIComponent(lead)}`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      const body = await r.json();
+      return sendJson(res, r.status, body);
+    } catch (e) {
+      return sendJson(res, 503, { error: `AIエンジン接続エラー: ${e?.message || String(e)}` });
+    }
+  }
+
+  if (pathname === '/api/ai-status') {
+    try {
+      const r = await fetch(`${AI_ENGINE_URL}/status`, { signal: AbortSignal.timeout(5000) });
+      const body = await r.json();
+      return sendJson(res, r.status, body);
+    } catch (e) {
+      return sendJson(res, 503, { ok: false, error: e?.message || String(e) });
     }
   }
 

@@ -118,6 +118,7 @@ public final class WeatherViewModel {
     public var aiBriefingError: String? = nil
     public var aiChatMessages: [SoraAIMessage] = []
     public var aiChatLoading: Bool = false
+    public var aiMeta: AiFullPayload? = nil
     private var aiBriefingTask: Task<Void, Never>? = nil
 
     public var places: [City] = []
@@ -201,7 +202,7 @@ public final class WeatherViewModel {
         case .news: fetchedAt = news.data?.fetchedAt
         case .ai: return "\(city.name)のAI分析"
         }
-        guard let fetchedAt else { return tab == .disaster ? "気象庁 防災情報" : (tab == .news ? "気象ニュース・防災" : "3サイト比較") }
+        guard let fetchedAt else { return tab == .disaster ? "気象庁 防災情報" : (tab == .news ? "気象ニュース・防災" : "4社比較") }
         let t = SimpleDateTime(from: fetchedAt).hhmm
         return "\(t) 更新"
     }
@@ -273,7 +274,14 @@ public final class WeatherViewModel {
             }
         }
         if let c = consensusReport {
-            lines.append("3社一致度: \(c.score)% (\(c.headline): \(c.detail))")
+            lines.append("4社一致度: \(c.score)% (\(c.headline): \(c.detail))")
+        }
+        if let m = aiMeta {
+            let top = m.scoreboard.ranking.first?.label ?? "—"
+            lines.append("独自AI(ソラクラベAI \(m.stage)): 予測幅 最高±\(String(format: "%.1f", m.predTmaxErr))℃ / 最低±\(String(format: "%.1f", m.predTminErr))℃ 信頼度:\(m.confidence)")
+            if let aiRow = m.scoreboard.ranking.first(where: { $0.sourceId == "ai_blend" }), let mae = aiRow.maeTmax {
+                lines.append("直近30日成績(\(m.scoreboard.cityName)): ソラクラベAI 最高MAE \(String(format: "%.2f", mae))℃ (1位:\(top))")
+            }
         }
         if let cloth = clothingAdvice {
             lines.append("体感温度: \(formatTemp1(cloth.feelsLike))℃ おすすめ服装: \(cloth.title)")
@@ -371,6 +379,7 @@ public final class WeatherViewModel {
         aiBriefing = nil
         aiBriefingCityId = nil
         aiChatMessages = []
+        aiMeta = nil
         cancelAllTasks()
         loadActiveFeeds(force: true)
     }
@@ -585,20 +594,26 @@ public final class WeatherViewModel {
             switch feed {
             case .overview:
                 let b = await WeatherRepository.overview(city: targetCity)
+                let meta = await SoraKurabeAIRepository.shared.cachedPayload(for: targetCity)
                 guard !Task.isCancelled, city.id == targetCity.id else { return }
                 overview = FeedState(data: b, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
+                if let meta { aiMeta = meta }
                 WidgetCenter.shared.reloadAllTimelines()
                 loadAIBriefing(force: false)
 
             case .hourly:
                 let b = await WeatherRepository.hourly(city: targetCity)
+                let meta = await SoraKurabeAIRepository.shared.cachedPayload(for: targetCity)
                 guard !Task.isCancelled, city.id == targetCity.id else { return }
                 hourly = FeedState(data: b, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
+                if let meta { aiMeta = meta }
 
             case .weekly:
                 let b = await WeatherRepository.weekly(city: targetCity)
+                let meta = await SoraKurabeAIRepository.shared.cachedPayload(for: targetCity)
                 guard !Task.isCancelled, city.id == targetCity.id else { return }
                 weekly = FeedState(data: b, loading: false, error: nil, loadedAt: Date(), cityId: targetCity.id)
+                if let meta { aiMeta = meta }
 
             case .radar:
                 do {

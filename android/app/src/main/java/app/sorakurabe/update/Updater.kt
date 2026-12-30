@@ -22,12 +22,12 @@ import java.security.MessageDigest
 
 /**
  * アプリ内アップデート。VPS に置いた version.json を見て、新しい版があれば APK を落として入れる。
- *   https://133-242-172-99.sslip.io/sorakurabe/version.json
+ *   https://34-104-197-20.sslip.io/sorakurabe/version.json
  *   {"versionCode":9,"versionName":"4.2.0","apk":"SoraKurabe-4.2.0.apk","sha256":"…","size":123,"notes":"…"}
  * APK は同じデバッグ鍵で署名しているので上書きインストールできる。
  */
 object Updater {
-    const val BASE = "https://133-242-172-99.sslip.io/sorakurabe/"
+    const val BASE = "https://34-104-197-20.sslip.io/sorakurabe/"
 
     data class Release(val code: Long, val name: String, val apk: String, val sha256: String?, val size: Long, val notes: String)
 

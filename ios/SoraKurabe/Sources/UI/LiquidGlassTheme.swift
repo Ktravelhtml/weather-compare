@@ -11,6 +11,8 @@ public enum SoraColors {
             return scheme == .dark ? Color(hex: 0xFF6B81) : Color(hex: 0xE5002D)
         case .tenki:
             return scheme == .dark ? Color(hex: 0xFFB547) : Color(hex: 0xE08600)
+        case .ai:
+            return scheme == .dark ? Color(hex: 0xA78BFA) : Color(hex: 0x7C3AED)
         }
     }
 

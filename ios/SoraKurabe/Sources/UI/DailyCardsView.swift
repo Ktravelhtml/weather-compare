@@ -25,7 +25,7 @@ public struct UmbrellaCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(consensus.label)
                             .font(.headline)
-                        Text("これから12時間の3サイト判定")
+                        Text("これから12時間の\(verdicts.count)社判定")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -192,10 +192,10 @@ public struct LaundryCard: View {
     ) -> [WeatherSource: DryResult] {
         var out: [WeatherSource: DryResult] = [:]
 
-        // 湿度補完マップ（WN公式 + tenki + Yahoo）
+        // 湿度補完マップ（WN公式 + tenki + Yahoo + ソラクラベAI）
         let fallbackHumidity: (SimpleDateTime) -> Int? = { t in
             if let h = wnPlan?.humidity[t] { return h }
-            for s in [WeatherSource.tenki, .yahoo] {
+            for s in [WeatherSource.tenki, .yahoo, .ai] {
                 if let h = results[s]?.value?.points.first(where: { $0.time == t })?.humidity {
                     return h
                 }
@@ -210,7 +210,7 @@ public struct LaundryCard: View {
             out[.weathernews] = sim
         }
 
-        for s in [WeatherSource.yahoo, .tenki] {
+        for s in [WeatherSource.yahoo, .tenki, .ai] {
             if let pts = results[s]?.value?.points,
                let sim = LaundryLogic.simulate(points: pts, start: start, sunOf: sunOf, kind: kind, humidityAt: fallbackHumidity) {
                 out[s] = sim
@@ -250,7 +250,7 @@ public struct LaundryCard: View {
             return ("外干しは雨に注意", "乾く前に雨が降りそうです", false)
         }
         if dryCount == res.count {
-            return ("よく乾きそうです", "3サイトとも取り込みまでに乾く予想", true)
+            return ("よく乾きそうです", "\(res.count)社とも取り込みまでに乾く予想", true)
         }
         if dryCount > 0 {
             return ("乾き予想が分かれています", "サイトによって乾き具合が異なります", false)

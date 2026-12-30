@@ -105,7 +105,7 @@ object PressureRepository {
     }
 }
 
-/* ---------------- 3社信頼度スコア ---------------- */
+/* ---------------- 4社信頼度スコア ---------------- */
 
 data class ConsensusReport(
     val score: Int,
@@ -153,8 +153,9 @@ object ConsensusAnalyzer {
         }
 
         score = score.coerceIn(25, 100)
+        val nSources = kinds.size
         val headline = when {
-            score >= 88 -> "3社一致・高信頼"
+            score >= 88 -> "${nSources}社一致・高信頼"
             score >= 75 -> "おおむね一致"
             score >= 55 -> "予報がやや割れています"
             else -> "予報が大きく割れています"
@@ -163,7 +164,7 @@ object ConsensusAnalyzer {
         if (unique.size > 1) {
             parts += grouped.joinToString(" / ") { "${it.first.short}:${it.second}" }
         } else {
-            parts += "3社とも「${unique.first()}」で一致"
+            parts += "${nSources}社とも「${unique.first()}」で一致"
         }
         if (highSpread >= 3) parts += "最高気温に${highSpread}℃差"
 

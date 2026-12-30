@@ -5,6 +5,7 @@ import SwiftUI
 public struct ForecastComparisonCard: View {
     @Bindable var vm: WeatherViewModel
     let onOpenRadar: () -> Void
+    let onOpenAiScoreboard: () -> Void
     @Namespace private var segNamespace
 
     public var body: some View {
@@ -51,7 +52,7 @@ public struct ForecastComparisonCard: View {
                     Task { await vm.refresh() }
                 }
             case .days:
-                DaysSegmentView(state: vm.overview, city: vm.city) {
+                DaysSegmentView(state: vm.overview, city: vm.city, aiMeta: vm.aiMeta, onOpenAiScoreboard: onOpenAiScoreboard) {
                     Task { await vm.refresh() }
                 }
             case .week:
@@ -513,6 +514,8 @@ private struct DaysSegmentView: View {
     @Environment(\.colorScheme) private var scheme
     let state: FeedState<WeatherBundle<Overview>>
     let city: City
+    let aiMeta: AiFullPayload?
+    let onOpenAiScoreboard: () -> Void
     let onRetry: () -> Void
 
     var body: some View {
@@ -554,10 +557,10 @@ private struct DaysSegmentView: View {
                         let cur = bundle.results[s]?.value?.current
                         HStack(spacing: 8) {
                             SourceDot(source: s, size: 7)
-                            Text(s.label)
+                            Text(s.shortLabel)
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
-                                .frame(width: 42, alignment: .leading)
+                                .frame(width: 46, alignment: .leading)
                             if let cur, cur.temp != nil || cur.humidity != nil {
                                 Text(obsText(cur))
                                     .font(.caption.monospacedDigit())
@@ -567,7 +570,14 @@ private struct DaysSegmentView: View {
                                     .foregroundStyle(.tertiary)
                             }
                             Spacer()
-                            if let url = URL(string: city.overviewURL(for: s)) {
+                            if s == .ai && aiMeta != nil {
+                                Button(action: onOpenAiScoreboard) {
+                                    Text("成績表 〉")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(SoraColors.source(.ai, scheme: scheme))
+                                }
+                                .buttonStyle(.plain)
+                            } else if let url = URL(string: city.overviewURL(for: s)) {
                                 Link(destination: url) {
                                     Image(systemName: "arrow.up.right.square")
                                         .font(.caption)
@@ -597,9 +607,22 @@ private struct DaysSegmentView: View {
                     .frame(width: 44)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(source.label)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(SoraColors.source(source, scheme: scheme))
+                    HStack(spacing: 6) {
+                        Text(source.label)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(SoraColors.source(source, scheme: scheme))
+                        if source == .ai, let meta = aiMeta {
+                            Button(action: onOpenAiScoreboard) {
+                                Text("±\(formatTemp1(meta.predTmaxErr))° · 根拠 〉")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(SoraColors.source(.ai, scheme: scheme))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(SoraColors.source(.ai, scheme: scheme).opacity(0.15)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     Text(day.weather)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
@@ -686,11 +709,13 @@ private struct WeeklySegmentView: View {
                     // ヘッダ
                     HStack {
                         Text("日付")
-                            .frame(width: 58, alignment: .leading)
+                            .frame(width: 52, alignment: .leading)
                         ForEach(WeatherSource.allCases) { s in
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 SourceDot(source: s, size: 6)
                                 Text(s.shortLabel)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -718,7 +743,7 @@ private struct WeeklySegmentView: View {
                                         .background(Capsule().fill(Color.orange))
                                 }
                             }
-                            .frame(width: 58, alignment: .leading)
+                            .frame(width: 52, alignment: .leading)
 
                             ForEach(WeatherSource.allCases) { s in
                                 if let wd = bySource[s]?[date] {

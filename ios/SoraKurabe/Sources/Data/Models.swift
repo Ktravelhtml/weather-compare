@@ -163,11 +163,12 @@ public struct SimpleDateTime: Hashable, Comparable, Codable, Sendable {
 
 // MARK: - Sources & Cities
 
-/// 比較する3サイト。並び順は固定（WN → Yahoo → tenki）
+/// 比較する4ソース。並び順は固定（WN → Yahoo → tenki → ソラクラベAI）
 public enum WeatherSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case weathernews
     case yahoo
     case tenki
+    case ai
 
     public var id: String { rawValue }
 
@@ -176,6 +177,7 @@ public enum WeatherSource: String, CaseIterable, Identifiable, Codable, Sendable
         case .weathernews: return "ウェザーニュース"
         case .yahoo: return "Yahoo!天気"
         case .tenki: return "tenki.jp"
+        case .ai: return "ソラクラベAI"
         }
     }
 
@@ -184,6 +186,7 @@ public enum WeatherSource: String, CaseIterable, Identifiable, Codable, Sendable
         case .weathernews: return "WN"
         case .yahoo: return "Yahoo"
         case .tenki: return "tenki"
+        case .ai: return "AI"
         }
     }
 }
@@ -218,6 +221,8 @@ public struct City: Identifiable, Hashable, Codable, Sendable {
             return "https://weather.yahoo.co.jp/weather/jp/\(yahoo).html"
         case .tenki:
             return "https://tenki.jp/forecast/\(tenki)/"
+        case .ai:
+            return "https://34-104-197-20.sslip.io/weather/"
         }
     }
 
@@ -228,6 +233,8 @@ public struct City: Identifiable, Hashable, Codable, Sendable {
         case .yahoo:
             return "https://weather.yahoo.co.jp/weather/jp/\(yahoo)/\(yahooCity).html"
         case .tenki:
+            return overviewURL(for: source)
+        case .ai:
             return overviewURL(for: source)
         }
     }
@@ -240,11 +247,14 @@ public struct City: Identifiable, Hashable, Codable, Sendable {
             return overviewURL(for: source)
         case .tenki:
             return "https://tenki.jp/forecast/\(tenki)/10days.html"
+        case .ai:
+            return overviewURL(for: source)
         }
     }
 }
 
 public let DEFAULT_CITIES: [City] = [
+    City(id: "amagasaki", name: "尼崎", tenki: "6/31/6310/28202", yahoo: "28/6310", yahooCity: "28202", lat: 34.7336, lon: 135.4064),
     City(id: "sapporo", name: "札幌", tenki: "1/2/1400/1100", yahoo: "1b/1400", yahooCity: "1101", lat: 43.0618, lon: 141.3545),
     City(id: "sendai", name: "仙台", tenki: "2/7/3410/4100", yahoo: "4/3410", yahooCity: "4101", lat: 38.2682, lon: 140.8694),
     City(id: "tokyo", name: "東京", tenki: "3/16/4410/13101", yahoo: "13/4410", yahooCity: "13101", lat: 35.6895, lon: 139.6917),

@@ -48,7 +48,7 @@ object Umbrella {
         )
     }
 
-    /** 3サイトのまとめ。いちばん多い判定（同数なら慎重な方） */
+    /** 4ソースのまとめ。いちばん多い判定（同数なら慎重な方: NEED > FOLD > NONE） */
     fun consensus(verdicts: Collection<UmbrellaVerdict>): UmbrellaLevel? {
         if (verdicts.isEmpty()) return null
         val counts = verdicts.groupingBy { it.level }.eachCount()

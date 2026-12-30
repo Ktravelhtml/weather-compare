@@ -6,11 +6,12 @@ import java.time.ZoneId
 
 val JST: ZoneId = ZoneId.of("Asia/Tokyo")
 
-/** 比較する3サイト。並び順は固定（WN → Yahoo → tenki） */
+/** 比較する4ソース。並び順は固定（WN → Yahoo → tenki → ソラクラベAI） */
 enum class Source(val label: String, val short: String, val color: Long) {
     WEATHERNEWS("ウェザーニュース", "WN", 0xFF00A0E9),
     YAHOO("Yahoo!天気", "Yahoo", 0xFFFF0033),
     TENKI("tenki.jp", "tenki", 0xFFF39800),
+    SORAKURABE_AI("ソラクラベAI", "AI", 0xFF7C3AED),
 }
 
 data class City(
@@ -29,22 +30,26 @@ data class City(
         Source.WEATHERNEWS -> "https://weathernews.jp/onebox/$lat/$lon/"
         Source.YAHOO -> "https://weather.yahoo.co.jp/weather/jp/$yahoo.html"
         Source.TENKI -> "https://tenki.jp/forecast/$tenki/"
+        Source.SORAKURABE_AI -> "https://34-104-197-20.sslip.io/weather/"
     }
 
     fun hourlyUrl(s: Source) = when (s) {
         Source.WEATHERNEWS -> overviewUrl(s)
         Source.YAHOO -> "https://weather.yahoo.co.jp/weather/jp/$yahoo/$yahooCity.html"
         Source.TENKI -> overviewUrl(s) // 1時間天気の表は予報ページに含まれる
+        Source.SORAKURABE_AI -> overviewUrl(s)
     }
 
     fun weeklyUrl(s: Source) = when (s) {
         Source.WEATHERNEWS -> overviewUrl(s)
         Source.YAHOO -> overviewUrl(s) // 週間天気は予報ページに含まれる
         Source.TENKI -> "https://tenki.jp/forecast/$tenki/10days.html"
+        Source.SORAKURABE_AI -> overviewUrl(s)
     }
 }
 
 val CITIES = listOf(
+    City("amagasaki", "尼崎", "6/31/6310/28202", "28/6310", "28202", 34.7336, 135.4064),
     City("sapporo", "札幌", "1/2/1400/1100", "1b/1400", "1101", 43.0618, 141.3545),
     City("sendai", "仙台", "2/7/3410/4100", "4/3410", "4101", 38.2682, 140.8694),
     City("tokyo", "東京", "3/16/4410/13101", "13/4410", "13101", 35.6895, 139.6917),

@@ -159,8 +159,8 @@ fun App(vm: WeatherViewModel) {
     val st by vm.state.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
     var article by remember { mutableStateOf<NewsItem?>(null) }
+    var showAiScoreboard by remember { mutableStateOf(false) }
     var disasterTabMode by remember { mutableStateOf(DisasterMapMode.QUAKE) }
-    var disasterMapMode by remember { mutableStateOf<DisasterMapMode?>(null) }
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     val snackbar = remember { SnackbarHostState() }
     val ctx = LocalContext.current
@@ -212,7 +212,7 @@ fun App(vm: WeatherViewModel) {
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            if (st.tab != Tab.DISASTER) TopAppBar(
                 title = {
                     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { picking = true }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -291,63 +291,71 @@ fun App(vm: WeatherViewModel) {
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-        UpdateBanner(update)
-        PullToRefreshBox(
-            isRefreshing = st.anyLoading && (when (st.tab) {
-                Tab.DISASTER -> st.disaster.data != null
-                Tab.NEWS -> st.news.data != null
-                Tab.AI -> st.aiBriefing != null
-                else -> st.primary?.data != null
-            }),
-            onRefresh = vm::refresh,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            when (st.tab) {
-                Tab.DISASTER -> DisasterTab(
+        if (st.tab == Tab.DISASTER) {
+            Column(Modifier.fillMaxSize()) {
+                UpdateBanner(update)
+                DisasterTab(
                     st = st,
                     mode = disasterTabMode,
                     onModeChange = { disasterTabMode = it },
                     onRetry = { vm.loadDisaster(force = true) },
+                    bottomInset = pad.calculateBottomPadding(),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-                Tab.NEWS -> NewsTab(
-                    st = st,
-                    onOpenArticle = { article = it },
-                    onOpenDisasterMap = { mode ->
-                        disasterTabMode = mode
-                        vm.selectTab(Tab.DISASTER)
-                    },
-                    onRetry = { vm.loadNews(force = true); vm.loadDisaster(force = true) },
-                )
-                Tab.AI -> SoraAITab(
-                    st = st,
-                    onRefreshBriefing = { vm.loadAIBriefing(force = true) },
-                    onAsk = vm::askSoraAI,
-                )
-                else -> {
-                    val cur = st.primary
-                    when {
-                        cur == null -> Loading()
-                        cur.data == null && cur.error != null -> CenterMessage(
-                            if (st.tab == Tab.RADAR) "雨雲レーダーを取得できませんでした" else "天気データを取得できませんでした",
-                            cur.error, vm::refresh,
-                        )
-                        cur.data == null -> Loading()
-                        st.tab == Tab.TODAY -> TodayTab(
+            }
+        } else {
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                UpdateBanner(update)
+                PullToRefreshBox(
+                    isRefreshing = st.anyLoading && (when (st.tab) {
+                        Tab.NEWS -> st.news.data != null
+                        Tab.AI -> st.aiBriefing != null
+                        else -> st.primary?.data != null
+                    }),
+                    onRefresh = vm::refresh,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    when (st.tab) {
+                        Tab.NEWS -> NewsTab(
                             st = st,
-                            onRetry = vm::refresh,
-                            onSeg = vm::selectSeg,
-                            onOpenRadar = { vm.selectTab(Tab.RADAR) },
-                            onOpenDisaster = { mode ->
+                            onOpenArticle = { article = it },
+                            onOpenDisasterMap = { mode ->
                                 disasterTabMode = mode
                                 vm.selectTab(Tab.DISASTER)
                             },
+                            onRetry = { vm.loadNews(force = true); vm.loadDisaster(force = true) },
                         )
-                        else -> RadarTab(st.radar.data!!, st.city, st.env.data?.radarLayers)
+                        Tab.AI -> SoraAITab(
+                            st = st,
+                            onRefreshBriefing = { vm.loadAIBriefing(force = true) },
+                            onAsk = vm::askSoraAI,
+                        )
+                        else -> {
+                            val cur = st.primary
+                            when {
+                                cur == null -> Loading()
+                                cur.data == null && cur.error != null -> CenterMessage(
+                                    if (st.tab == Tab.RADAR) "雨雲レーダーを取得できませんでした" else "天気データを取得できませんでした",
+                                    cur.error, vm::refresh,
+                                )
+                                cur.data == null -> Loading()
+                                st.tab == Tab.TODAY -> TodayTab(
+                                    st = st,
+                                    onRetry = vm::refresh,
+                                    onSeg = vm::selectSeg,
+                                    onOpenRadar = { vm.selectTab(Tab.RADAR) },
+                                    onOpenDisaster = { mode ->
+                                        disasterTabMode = mode
+                                        vm.selectTab(Tab.DISASTER)
+                                    },
+                                    onOpenAiScoreboard = { showAiScoreboard = true },
+                                )
+                                else -> RadarTab(st.radar.data!!, st.city, st.env.data?.radarLayers)
+                            }
+                        }
                     }
                 }
             }
-        }
         }
     }
 
@@ -355,14 +363,10 @@ fun App(vm: WeatherViewModel) {
         NewsArticleDialog(item = item, onClose = { article = null })
     }
 
-    disasterMapMode?.let { mode ->
-        st.disaster.data?.let { bundle ->
-            DisasterMapDialog(
-                bundle = bundle,
-                initialMode = mode,
-                onClose = { disasterMapMode = null },
-            )
-        }
+    if (showAiScoreboard) {
+        st.aiMeta?.let { meta ->
+            AiScoreboardSheet(meta = meta, onDismiss = { showAiScoreboard = false })
+        } ?: run { showAiScoreboard = false }
     }
 
     if (showOnboarding) {
@@ -420,7 +424,7 @@ private fun subtitle(st: UiState): String {
         return "気象庁 防災情報 · ${Instant.ofEpochMilli(fetched).atZone(JST).format(HHMM)} 更新"
     }
     if (st.tab == Tab.AI) {
-        return "ソラAI · ${st.city.name}の3社比較アドバイス"
+        return "ソラAI · ${st.city.name}の4社比較アドバイス"
     }
     if (st.tab == Tab.NEWS) {
         val fetched = st.news.data?.fetchedAt ?: return if (st.news.loading) "読み込み中…" else "気象ニュース・防災"
@@ -576,6 +580,7 @@ private fun TodayTab(
     onSeg: (Seg) -> Unit,
     onOpenRadar: () -> Unit,
     onOpenDisaster: (DisasterMapMode) -> Unit,
+    onOpenAiScoreboard: () -> Unit,
 ) {
     val results = st.overview.data?.results.orEmpty()
     val ok = Source.entries.associateWith { (results[it] as? SourceResult.Ok)?.data }
@@ -656,7 +661,7 @@ private fun TodayTab(
                 }
             }
         }
-        item { NowCard(ok) }
+        item { NowCard(ok, st.aiMeta, onOpenAiScoreboard) }
         // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
         item {
             ElevatedCard {
@@ -668,7 +673,7 @@ private fun TodayTab(
                     else -> when (st.seg) {
                         Seg.FIVE -> FiveMinContent(st.radar.data!!, onOpenRadar)
                         Seg.HOURLY -> HourlyContent(st.hourly.data!!.results, onRetry)
-                        Seg.DAYS -> DaysContent(results, ok, onRetry)
+                        Seg.DAYS -> DaysContent(results, ok, st.aiMeta, onRetry, onOpenAiScoreboard)
                         Seg.WEEK -> WeeklyContent(st.weekly.data!!.results, onRetry)
                     }
                 }
@@ -743,9 +748,18 @@ private fun TodayTab(
                         headlineContent = { Text(s.label) },
                         supportingContent = { ok[s]?.location?.let { Text(it) } },
                         leadingContent = { SourceMark(s, 12.dp) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "元のページを開く") },
+                        trailingContent = {
+                            if (s == Source.SORAKURABE_AI) {
+                                Text("成績表 〉", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, "元のページを開く")
+                            }
+                        },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { uri.openUri(urlOf(s)) },
+                        modifier = Modifier.clickable {
+                            if (s == Source.SORAKURABE_AI && st.aiMeta != null) onOpenAiScoreboard()
+                            else uri.openUri(urlOf(s))
+                        },
                     )
                 }
             }
@@ -753,13 +767,17 @@ private fun TodayTab(
     }
 }
 
-/** 今の天気（コンパクト）。現在の観測と今日の最高・最低の幅 */
+/** 今の天気（コンパクト）。現在の観測と今日の最高・最低の幅、4社サマリー */
 @Composable
-private fun NowCard(ok: Map<Source, Overview?>) {
+private fun NowCard(
+    ok: Map<Source, Overview?>,
+    aiMeta: app.sorakurabe.data.AiFullPayload?,
+    onOpenAiScoreboard: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val wx = LocalWx.current
-    val now = listOfNotNull(ok[Source.TENKI]?.current, ok[Source.WEATHERNEWS]?.current).firstOrNull { it.temp != null }
-    val nowWeather = listOfNotNull(ok[Source.WEATHERNEWS]?.current?.weather, ok[Source.TENKI]?.current?.weather).firstOrNull()
+    val now = listOfNotNull(ok[Source.TENKI]?.current, ok[Source.WEATHERNEWS]?.current, ok[Source.SORAKURABE_AI]?.current).firstOrNull { it.temp != null }
+    val nowWeather = listOfNotNull(ok[Source.WEATHERNEWS]?.current?.weather, ok[Source.TENKI]?.current?.weather, ok[Source.SORAKURABE_AI]?.current?.weather).firstOrNull()
     val todays = ok.values.mapNotNull { it?.days?.firstOrNull() }
     val highs = todays.mapNotNull { it.high }
     val lows = todays.mapNotNull { it.low }
@@ -811,10 +829,64 @@ private fun NowCard(ok: Map<Source, Overview?>) {
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (warn) "今日の最高気温は予報が割れています（差 ${spread}°）" else "今日の予報は3サイトでほぼ一致（差 ${spread}°）",
+                        if (warn) "今日の最高気温は予報が割れています（差 ${spread}°）" else "今日の予報は${highs.size}社でほぼ一致（差 ${spread}°）",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (warn) cs.tertiary else cs.onPrimaryContainer.copy(alpha = 0.8f),
+                        modifier = Modifier.weight(1f),
                     )
+                    if (aiMeta != null) {
+                        val aiColor = wx.source(Source.SORAKURABE_AI)
+                        Surface(
+                            color = aiColor.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(99.dp),
+                            modifier = Modifier.clip(RoundedCornerShape(99.dp)).clickable { onOpenAiScoreboard() },
+                        ) {
+                            Text(
+                                "AI成績表 〉",
+                                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = aiColor,
+                            )
+                        }
+                    }
+                }
+            }
+            // 4社の今日の一覧ミニ比較バー
+            if (todays.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = cs.onPrimaryContainer.copy(alpha = 0.14f))
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Source.entries.forEach { s ->
+                        val d = ok[s]?.days?.firstOrNull()
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .let { m -> if (s == Source.SORAKURABE_AI && aiMeta != null) m.clickable { onOpenAiScoreboard() } else m }
+                                .padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SourceMark(s, 6.dp)
+                                Spacer(Modifier.width(3.dp))
+                                Text(s.short, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            if (d != null) {
+                                WeatherIcon(d.weather, 20.dp)
+                                Text(
+                                    "${deg(d.high)}/${deg(d.low)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                Text("—", style = MaterialTheme.typography.labelSmall, color = cs.onPrimaryContainer.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -881,7 +953,13 @@ private fun wxRain() = LocalWx.current.rain
 /* ---------------- 今日明日 ---------------- */
 
 @Composable
-private fun DaysContent(results: Map<Source, SourceResult<Overview>>, ok: Map<Source, Overview?>, onRetry: () -> Unit) {
+private fun DaysContent(
+    results: Map<Source, SourceResult<Overview>>,
+    ok: Map<Source, Overview?>,
+    aiMeta: app.sorakurabe.data.AiFullPayload?,
+    onRetry: () -> Unit,
+    onOpenAiScoreboard: () -> Unit,
+) {
     for (i in 0..1) {
         val day = ok.values.firstNotNullOfOrNull { it?.days?.getOrNull(i) }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = if (i == 0) 0.dp else 8.dp), verticalAlignment = Alignment.Bottom) {
@@ -895,7 +973,7 @@ private fun DaysContent(results: Map<Source, SourceResult<Overview>>, ok: Map<So
             if (r is SourceResult.Failed) {
                 SourceHeaderRow(s) { SourceError(r.error, onRetry) }
             } else {
-                ok[s]?.days?.getOrNull(i)?.let { ForecastRow(s, it) }
+                ok[s]?.days?.getOrNull(i)?.let { ForecastRow(s, it, if (s == Source.SORAKURABE_AI) aiMeta else null, onOpenAiScoreboard) }
                     ?: SourceHeaderRow(s) { Text("データなし", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
@@ -921,13 +999,37 @@ private fun SourceBar(s: Source, height: Dp = 40.dp) {
 }
 
 @Composable
-private fun ForecastRow(s: Source, d: DayForecast) {
+private fun ForecastRow(
+    s: Source,
+    d: DayForecast,
+    aiMeta: app.sorakurabe.data.AiFullPayload? = null,
+    onOpenAiScoreboard: () -> Unit = {},
+) {
     val wx = LocalWx.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val rowMod = if (s == Source.SORAKURABE_AI && aiMeta != null) {
+        Modifier.fillMaxWidth().clickable { onOpenAiScoreboard() }.padding(horizontal = 16.dp, vertical = 10.dp)
+    } else {
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+    }
+    Row(rowMod, verticalAlignment = Alignment.CenterVertically) {
         SourceBar(s, 48.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(s.label, style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(s.label, style = MaterialTheme.typography.titleSmall)
+                if (s == Source.SORAKURABE_AI && aiMeta != null) {
+                    val aiColor = wx.source(s)
+                    Surface(color = aiColor.copy(alpha = 0.14f), shape = RoundedCornerShape(99.dp)) {
+                        Text(
+                            "±${fmt1(aiMeta.predTmaxErr)}° · 根拠 〉",
+                            Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = aiColor,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
             PrecipStrip(d)
         }
@@ -1233,7 +1335,7 @@ private fun HourlyContent(results: Map<Source, SourceResult<Hourly>>, onRetry: (
         }
     }
     Text(
-        "降水は1時間の雨量（mm）、風は m/s（矢印は風が吹いていく向き）。ウェザーニュースは降水確率・湿度を公開していません。",
+        "降水は1時間の雨量（mm）、風は m/s（矢印は風が吹いていく向き）。AI行は世界4モデルをアメダス実測で学習補正したソラクラベAIの予報です。ウェザーニュースは降水確率・湿度を公開していません。",
         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
     )
 }
@@ -1425,7 +1527,7 @@ private fun WeeklyContent(results: Map<Source, SourceResult<List<WeekDay>>>, onR
                     }
                 }
             }
-            // 3サイトの最高気温の差。3°以上は強調
+            // 4社の最高気温の差。3°以上は強調
             WRow(dates) { d ->
                 val highs = Source.entries.mapNotNull { bySource[it]?.get(d)?.high }
                 if (highs.size >= 2) {
@@ -1440,7 +1542,7 @@ private fun WeeklyContent(results: Map<Source, SourceResult<List<WeekDay>>>, onR
         }
     }
     Text(
-        "差＝3サイトの最高気温の差（3°以上を強調）。グラフは実線が最高、点線が最低。Yahoo!天気の週間は8日分です。",
+        "差＝4社の最高気温の差（3°以上を強調）。グラフは実線が最高、点線が最低。Yahoo!天気は8日分、ソラクラベAIは10日分です。",
         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
     )
 }

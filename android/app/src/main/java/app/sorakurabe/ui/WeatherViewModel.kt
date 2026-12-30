@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.sorakurabe.data.AiFullPayload
 import app.sorakurabe.data.Bundle
 import app.sorakurabe.data.City
 import app.sorakurabe.data.Hourly
@@ -26,6 +27,7 @@ import app.sorakurabe.data.PressureForecast
 import app.sorakurabe.data.PressureRepository
 import app.sorakurabe.data.SoraAIMessage
 import app.sorakurabe.data.SoraAIService
+import app.sorakurabe.data.SoraKurabeAIRepository
 import app.sorakurabe.data.Source
 import app.sorakurabe.data.SourceResult
 import app.sorakurabe.data.WeekDay
@@ -123,6 +125,8 @@ data class UiState(
     val aiBriefingError: String? = null,
     val aiChatMessages: List<SoraAIMessage> = emptyList(),
     val aiChatLoading: Boolean = false,
+    /** 独自AI予報（SoraKurabe Blend）の根拠・重み・30日成績表 */
+    val aiMeta: AiFullPayload? = null,
     /** 現在地を調べている */
     val locating: Boolean = false,
     /** 登録地点 */
@@ -308,7 +312,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         if (id == _state.value.city.id) return
         prefs.edit().putString(KEY_CITY, id).apply()
         val c = _state.value.places.firstOrNull { it.id == id } ?: cityOf(id)
-        _state.update { it.copy(city = c, aiBriefing = null, aiBriefingCityId = null, aiChatMessages = emptyList()) }
+        _state.update { it.copy(city = c, aiBriefing = null, aiBriefingCityId = null, aiChatMessages = emptyList(), aiMeta = SoraKurabeAIRepository.cachedFor(c)) }
         Feed.entries.forEach { jobs.remove(it)?.cancel() }
         aiBriefingJob?.cancel()
         loadTab(force = true)
@@ -435,6 +439,11 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (_state.value.city.id == city.id) {
                     set(f) { FeedState(data, false, null, System.currentTimeMillis(), city.id) }
+                    if (f == Feed.OVERVIEW || f == Feed.HOURLY || f == Feed.WEEKLY) {
+                        SoraKurabeAIRepository.cachedFor(city)?.let { meta ->
+                            _state.update { it.copy(aiMeta = meta) }
+                        }
+                    }
                 }
                 // 地域を変えた・更新したら、ホーム画面のウィジェットも合わせる
                 if (f == Feed.OVERVIEW) {
@@ -480,7 +489,15 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
                 lines += "${s.short}今日: ${d.weather} 最高${d.high?.let { "${it}℃" } ?: "—"} 最低${d.low?.let { "${it}℃" } ?: "—"} 最大降水確率${maxPop?.let { "$it%" } ?: "—"}"
             }
         }
-        st.consensusReport?.let { c -> lines += "3社一致度: ${c.score}% (${c.headline}: ${c.detail})" }
+        st.consensusReport?.let { c -> lines += "4社一致度: ${c.score}% (${c.headline}: ${c.detail})" }
+        st.aiMeta?.let { m ->
+            val top = m.scoreboard.ranking.firstOrNull()
+            val aiRow = m.scoreboard.ranking.firstOrNull { it.sourceId == "ai_blend" }
+            lines += "独自AI(ソラクラベAI ${m.stage}): 予測誤差幅 最高±${"%.1f".format(m.predTmaxErr)}℃ / 最低±${"%.1f".format(m.predTminErr)}℃ 信頼度:${m.confidence}"
+            if (aiRow?.maeTmax != null) {
+                lines += "直近30日成績(${m.scoreboard.cityName}): ソラクラベAI 最高MAE ${"%.2f".format(aiRow.maeTmax)}℃ (1位:${top?.label ?: "—"})"
+            }
+        }
         st.clothingAdvice?.let { cl ->
             lines += "体感温度: ${"%.1f".format(cl.feelsLike)}℃ おすすめ服装: ${cl.title}"
             cl.heatstroke?.let { lines += "熱中症警戒: ${it.label}" }

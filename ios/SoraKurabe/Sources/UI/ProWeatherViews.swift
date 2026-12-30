@@ -129,7 +129,7 @@ public struct SoraAICardView: View {
                         .lineSpacing(3)
                         .foregroundStyle(.primary)
                 } else if vm.aiBriefingLoading {
-                    Text("3社の予報と気圧変化を分析しています...")
+                    Text("4社の予報と気圧変化を分析しています...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if let err = vm.aiBriefingError {
@@ -137,7 +137,7 @@ public struct SoraAICardView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("天気データの読み込み後に3社比較のAIアドバイスを生成します。")
+                    Text("天気データの読み込み後に4社比較のAIアドバイスを生成します。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -187,7 +187,7 @@ private struct SoraAIChatSheet: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if vm.aiChatMessages.isEmpty {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text("\(vm.city.name)の3社予報・気圧・体感温度をもとに何でもお答えします。")
+                                    Text("\(vm.city.name)の4社予報・気圧・体感温度をもとに何でもお答えします。")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                     FlowChipsView(items: quickPrompts) { prompt in
@@ -395,7 +395,7 @@ public struct HourlyComparisonChartCardView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("3社 気温推移グラフ", systemImage: "chart.xyaxis.line")
+                    Label("4社 気温推移グラフ", systemImage: "chart.xyaxis.line")
                         .font(.subheadline.weight(.bold))
                     Spacer()
                     if let sel = selectedHour {
@@ -412,15 +412,15 @@ public struct HourlyComparisonChartCardView: View {
                 }
 
                 if let sel = selectedHour {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         ForEach(WeatherSource.allCases) { s in
                             if let t = nearestTemp(source: s, to: sel) {
-                                HStack(spacing: 4) {
+                                HStack(spacing: 3) {
                                     SourceDot(source: s, size: 7)
-                                    Text("\(s.label) \(formatTemp1(t))°")
+                                    Text("\(s.shortLabel) \(formatTemp1(t))°")
                                         .font(.caption2.weight(.semibold).monospacedDigit())
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.75)
                                 }
                             }
                         }
@@ -446,7 +446,8 @@ public struct HourlyComparisonChartCardView: View {
                 .chartForegroundStyleScale([
                     WeatherSource.weathernews.label: Color(red: 0.16, green: 0.56, blue: 0.96),
                     WeatherSource.yahoo.label: Color(red: 0.95, green: 0.28, blue: 0.28),
-                    WeatherSource.tenki.label: Color(red: 0.95, green: 0.60, blue: 0.05)
+                    WeatherSource.tenki.label: Color(red: 0.95, green: 0.60, blue: 0.05),
+                    WeatherSource.ai.label: Color(red: 0.55, green: 0.36, blue: 0.96)
                 ])
                 .chartYScale(domain: minT...maxT)
                 .chartXAxis {

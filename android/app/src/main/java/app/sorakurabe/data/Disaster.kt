@@ -59,14 +59,12 @@ data class PrefWarning(
     val class10Codes: List<String> = emptyList(),
 )
 
-/** 気象庁公式 class10s GeoJSON の1区域（全国153区域・正規化メルカトル座標を事前計算済み） */
+/** 気象庁公式 class10s GeoJSON の1区域（全国153区域・簡略化済み） */
 data class JmaRegionPoly(
     val code: String,
     val name: String,
-    /** 各リングは正規化メルカトル座標 (mx, my) in 0..1 の FloatArray [x0, y0, x1, y1, ...] */
-    val ringsMercator: List<FloatArray>,
-    val centerMx: Float,
-    val centerMy: Float,
+    /** 各ポリゴンの外周リング。頂点は (lat, lon) */
+    val rings: List<List<Pair<Double, Double>>>,
     val centerLat: Double,
     val centerLon: Double,
 )
@@ -129,7 +127,7 @@ object DisasterRepository {
                 val type = geom.optString("type")
                 val coords = geom.optJSONArray("coordinates") ?: continue
 
-                val ringsMerc = ArrayList<FloatArray>()
+                val rings = ArrayList<List<Pair<Double, Double>>>()
                 var minLat = Double.MAX_VALUE
                 var maxLat = -Double.MAX_VALUE
                 var minLon = Double.MAX_VALUE
@@ -142,8 +140,7 @@ object DisasterRepository {
                 }
 
                 fun parseRing(ringArr: JSONArray) {
-                    val buf = FloatArray(ringArr.length() * 2)
-                    var outLen = 0
+                    val pts = ArrayList<Pair<Double, Double>>(ringArr.length())
                     var prevMx = Float.NaN
                     var prevMy = Float.NaN
                     // 描画負荷を下げるため、0.00018（約7km未満の微小頂点）を間引きつつ輪郭精度を保持
@@ -164,12 +161,11 @@ object DisasterRepository {
                             val dy = my - prevMy
                             if (dx * dx + dy * dy < minDistSq) continue
                         }
-                        buf[outLen++] = mx
-                        buf[outLen++] = my
+                        pts.add(lat to lon)
                         prevMx = mx
                         prevMy = my
                     }
-                    if (outLen >= 6) ringsMerc.add(buf.copyOf(outLen))
+                    if (pts.size >= 3) rings.add(pts)
                 }
 
                 if (type == "MultiPolygon") {
@@ -183,16 +179,14 @@ object DisasterRepository {
                     if (outer != null) parseRing(outer)
                 }
 
-                if (ringsMerc.isNotEmpty() && minLat < maxLat) {
+                if (rings.isNotEmpty() && minLat < maxLat) {
                     val cLat = (minLat + maxLat) / 2.0
                     val cLon = (minLon + maxLon) / 2.0
                     result.add(
                         JmaRegionPoly(
                             code = code,
                             name = name,
-                            ringsMercator = ringsMerc,
-                            centerMx = toMx(cLon),
-                            centerMy = toMy(cLat),
+                            rings = rings,
                             centerLat = cLat,
                             centerLon = cLon,
                         )

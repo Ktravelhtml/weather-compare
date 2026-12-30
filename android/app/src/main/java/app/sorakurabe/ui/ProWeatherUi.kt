@@ -146,9 +146,9 @@ fun SoraAICard(
 
             when {
                 briefing != null -> Text(briefing, style = MaterialTheme.typography.bodyMedium)
-                loading -> Text("3社の予報と気圧変化を分析しています...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                loading -> Text("4社の予報と気圧変化を分析しています...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 error != null -> Text("分析を取得できませんでした（$error）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> Text("天気データの読み込み後に3社比較のAIアドバイスを生成します。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> Text("天気データの読み込み後に4社比較のAIアドバイスを生成します。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -190,7 +190,7 @@ private fun SoraAIChatSheet(
             Spacer(Modifier.height(8.dp))
 
             if (messages.isEmpty()) {
-                Text("3社予報・気圧・体感温度をもとに何でもお答えします。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("4社予報・気圧・体感温度をもとに何でもお答えします。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     presets.forEach { p ->

@@ -9,9 +9,9 @@
 set -euo pipefail
 
 NOTES="${1:-}"
-HOST="ubuntu@133.242.172.99"
+HOST="ubuntu@34.104.197.20"
 REMOTE_DIR="/home/ubuntu/sorakurabe"
-BASE_URL="https://133-242-172-99.sslip.io/sorakurabe"
+BASE_URL="https://34-104-197-20.sslip.io/sorakurabe"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GRADLE="$ROOT/android/app/build.gradle.kts"

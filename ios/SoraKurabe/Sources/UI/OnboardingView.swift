@@ -13,11 +13,11 @@ private struct OnboardingSlide: Identifiable {
 private let onboardingSlides: [OnboardingSlide] = [
     OnboardingSlide(
         id: 0,
-        badge: "3社予報を一目で比較",
+        badge: "4社予報を一目で比較",
         title: "ソラクラベへようこそ",
-        description: "ウェザーニュース・Yahoo!天気・tenki.jpの3社予報を1画面に並べて比較。予報のブレもすぐ分かります。",
+        description: "ウェザーニュース・Yahoo!天気・tenki.jpに加え、アメダス実測で学習する独自AI「ソラクラベAI」の予報を1画面に比較できます。",
         bullets: [
-            "3社の予報一致度（信頼度スコア）を自動診断",
+            "4社の予報一致度（信頼度スコア）を自動診断",
             "5分ごと・1時間ごと・今日明日・週間をワンタップ切替",
             "傘の要否と洗濯物の乾き予想をまとめて確認",
         ],
@@ -54,7 +54,7 @@ private let onboardingSlides: [OnboardingSlide] = [
         id: 3,
         badge: "AI & 気象ニュース",
         title: "ソラAIと広告なしの\nニュースリーダー",
-        description: "3社の予報を読み解く専属AI「ソラAI」に質問したり、ウェザーニュースやtenki.jpの記事をアプリ内で快適に読めます。",
+        description: "4社の予報を読み解く専属AI「ソラAI」に質問したり、ウェザーニュースやtenki.jpの記事をアプリ内で快適に読めます。",
         bullets: [
             "ソラAIタブで「今日の傘・服装・洗濯」を自在に質問",
             "ニュースタブで記事を広告なしのリーダー表示",

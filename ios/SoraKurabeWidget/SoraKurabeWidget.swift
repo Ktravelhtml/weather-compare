@@ -30,6 +30,7 @@ struct WeatherWidgetProvider: TimelineProvider {
                 (.weathernews, "晴れ", "21°/12°"),
                 (.yahoo, "晴時々曇", "20°/11°"),
                 (.tenki, "晴れ", "21°/11°"),
+                (.ai, "晴れ", "21°/12°"),
             ]
         )
     }
@@ -193,7 +194,7 @@ struct SoraKurabeWidget: Widget {
             SoraKurabeWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("ソラクラベ")
-        .description("3サイトの現在気温と今日・明日の予報幅を表示します。")
+        .description("4社（3サイト＋ソラクラベAI）の現在気温と今日・明日の予報幅を表示します。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

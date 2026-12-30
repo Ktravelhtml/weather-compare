@@ -9,8 +9,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "2.2.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "2.3.0"
+    CURRENT_PROJECT_VERSION: "25"
     SORA_AI_API_KEY: ""
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: "6TRAG8CLMF"
@@ -74,6 +74,7 @@ targets:
       - path: SoraKurabe/Sources/Data/WeatherClassifier.swift
       - path: SoraKurabe/Sources/Data/PageCache.swift
       - path: SoraKurabe/Sources/Data/Parsers.swift
+      - path: SoraKurabe/Sources/Data/SoraKurabeAIRepository.swift
       - path: SoraKurabe/Sources/Data/WeatherRepository.swift
       - path: SoraKurabe/Sources/Data/Municipalities.swift
       - path: SoraKurabe/Sources/Data/CityPrefs.swift

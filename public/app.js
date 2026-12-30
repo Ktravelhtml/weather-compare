@@ -183,7 +183,7 @@
       els.newsList.replaceChildren(h('div', { class: 'news-empty', text: '読み込み中…' }));
     }
     try {
-      const res = await fetch('/api/news', { cache: 'no-store' });
+      const res = await fetch('./api/news', { cache: 'no-store' });
       let body = null;
       try { body = await res.json(); } catch { /* noop */ }
       if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
@@ -223,7 +223,7 @@
     document.body.style.overflow = 'hidden';
 
     try {
-      const res = await fetch(`/api/article?url=${encodeURIComponent(item.url)}`, { cache: 'no-store' });
+      const res = await fetch(`./api/article?url=${encodeURIComponent(item.url)}`, { cache: 'no-store' });
       let body = null;
       try { body = await res.json(); } catch { /* noop */ }
       if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
@@ -415,7 +415,7 @@
     lastLoadAt = Date.now(); // 失敗時も10分は自動再試行しない
     setBusy(true);
     try {
-      const res = await fetch(`/api/weather?city=${encodeURIComponent(city)}`, { cache: 'no-store' });
+      const res = await fetch(`./api/weather?city=${encodeURIComponent(city)}`, { cache: 'no-store' });
       let body = null;
       try { body = await res.json(); } catch { /* noop */ }
       if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
@@ -432,7 +432,7 @@
 
   async function loadCities() {
     try {
-      const res = await fetch('/api/cities');
+      const res = await fetch('./api/cities');
       const { cities } = await res.json();
       const saved = localStorage.getItem(STORAGE_KEY);
       const initial = cities.some((c) => c.id === saved) ? saved : 'tokyo';

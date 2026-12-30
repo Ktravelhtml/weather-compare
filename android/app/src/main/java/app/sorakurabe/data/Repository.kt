@@ -64,47 +64,62 @@ object WeatherRepository {
 
     private fun today(): LocalDate = LocalDate.now(JST)
 
-    suspend fun overview(city: City) = load(city::overviewUrl) { s, html, today ->
+    suspend fun overview(city: City) = load(city, city::overviewUrl, aiExtract = { it.overview }) { s, html, today ->
         when (s) {
             Source.WEATHERNEWS -> WeathernewsParser.overview(html, today)
             Source.YAHOO -> YahooParser.overview(html, today)
             Source.TENKI -> TenkiParser.overview(html, today)
+            Source.SORAKURABE_AI -> error("unreachable")
         }
     }
 
-    suspend fun hourly(city: City) = load(city::hourlyUrl, mobile = { it == Source.YAHOO }) { s, html, today ->
+    suspend fun hourly(city: City) = load(city, city::hourlyUrl, mobile = { it == Source.YAHOO }, aiExtract = { it.hourly }) { s, html, today ->
         when (s) {
             Source.WEATHERNEWS -> WeathernewsParser.hourly(html, today)
             Source.YAHOO -> YahooParser.hourly(html, today)
             Source.TENKI -> TenkiParser.hourly(html)
+            Source.SORAKURABE_AI -> error("unreachable")
         }
     }
 
-    suspend fun weekly(city: City) = load(city::weeklyUrl) { s, html, today ->
+    suspend fun weekly(city: City) = load(city, city::weeklyUrl, aiExtract = { it.weekly }) { s, html, today ->
         when (s) {
             Source.WEATHERNEWS -> WeathernewsParser.weekly(html, today)
             Source.YAHOO -> YahooParser.weekly(html, today)
             Source.TENKI -> TenkiParser.weekly(html, today)
+            Source.SORAKURABE_AI -> error("unreachable")
         }
     }
 
-    /** 3サイトを並列に取得・解析。失敗はサイト単位で Failed にする */
+    /** 4ソース（国内3サイト＋ソラクラベAI）を並列に取得・解析。失敗はソース単位で Failed にする */
     private suspend fun <T> load(
+        city: City,
         urlOf: (Source) -> String,
         mobile: (Source) -> Boolean = { false },
+        aiExtract: (AiFullPayload) -> T,
         parse: (Source, String, LocalDate) -> T,
     ): Bundle<T> = coroutineScope {
         val today = today()
         val jobs = Source.entries.associateWith { s ->
             async {
                 runCatching {
-                    val page = try {
-                        withTimeout(20_000) { PageCache.get(urlOf(s), mobile(s)) }
-                    } catch (e: TimeoutCancellationException) {
-                        error("タイムアウト")
+                    if (s == Source.SORAKURABE_AI) {
+                        val payload = try {
+                            withTimeout(18_000) { SoraKurabeAIRepository.load(city) }
+                        } catch (e: TimeoutCancellationException) {
+                            error("タイムアウト")
+                        }
+                        val metaPage = PageCache.Page("", payload.fetchedAt, payload.cached)
+                        metaPage to aiExtract(payload)
+                    } else {
+                        val page = try {
+                            withTimeout(20_000) { PageCache.get(urlOf(s), mobile(s)) }
+                        } catch (e: TimeoutCancellationException) {
+                            error("タイムアウト")
+                        }
+                        val data = withContext(Dispatchers.Default) { parse(s, page.html, today) }
+                        page to data
                     }
-                    val data = withContext(Dispatchers.Default) { parse(s, page.html, today) }
-                    page to data
                 }
             }
         }

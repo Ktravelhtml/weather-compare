@@ -1,0 +1,26 @@
+services:
+  weather-compare:
+    build: .
+    container_name: weather-compare
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Tokyo
+      - PORT=3000
+      - PRIVATE_AI_FORECAST_ENABLED=true
+      - AI_ENGINE_URL=http://sorakurabe-ai:8090
+    ports:
+      - "127.0.0.1:3030:3000"
+    depends_on:
+      - sorakurabe-ai
+
+  sorakurabe-ai:
+    build: ./ai-engine
+    container_name: sorakurabe-ai
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Tokyo
+      - AI_PORT=8090
+      - PRIVATE_AI_FORECAST_ENABLED=true
+      - WEATHER_API_BASE=http://weather-compare:3000
+    volumes:
+      - ./data:/data

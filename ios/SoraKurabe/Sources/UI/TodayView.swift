@@ -7,6 +7,7 @@ public struct TodayView: View {
     let onOpenRadar: () -> Void
     let onOpenDisasterMap: (DisasterMapMode) -> Void
     let onOpenOnboarding: () -> Void
+    @State private var showAiScoreboard = false
 
     public var body: some View {
         ZStack {
@@ -17,8 +18,8 @@ public struct TodayView: View {
                 // ピン留め地点のクイック切替バー
                 PinnedCityBarView(vm: vm, onOpenPicker: onOpenCityPicker)
 
-                // 現在の天気ヒーローカード（3社信頼度バッジ付き）
-                NowHeroCard(vm: vm)
+                // 現在の天気ヒーローカード（4社信頼度バッジ付き）
+                NowHeroCard(vm: vm, onOpenAiScoreboard: { showAiScoreboard = true })
 
                 // 現在地の気象庁 警報・注意報ステータス（常時表示）
                 if let ex = vm.extras.data {
@@ -74,7 +75,7 @@ public struct TodayView: View {
                 }
 
                 // 今の天気のすぐ下に各社の比較カード（5分 / 1時間 / 今日明日 / 週間）
-                ForecastComparisonCard(vm: vm, onOpenRadar: onOpenRadar)
+                ForecastComparisonCard(vm: vm, onOpenRadar: onOpenRadar, onOpenAiScoreboard: { showAiScoreboard = true })
 
                 // 各社比較の下に傘判定・洗濯指数カード
                 if let hourly = vm.hourly.data {
@@ -154,6 +155,11 @@ public struct TodayView: View {
             )
         }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showAiScoreboard) {
+            if let meta = vm.aiMeta {
+                AiScoreboardSheet(meta: meta)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(action: onOpenCityPicker) {
@@ -200,12 +206,13 @@ public struct TodayView: View {
 private struct NowHeroCard: View {
     @Environment(\.colorScheme) private var scheme
     let vm: WeatherViewModel
+    let onOpenAiScoreboard: () -> Void
 
     var body: some View {
         let ov = vm.overview.data
         let cur = ov?.results[.tenki]?.value?.current?.temp != nil
             ? ov?.results[.tenki]?.value?.current
-            : ov?.results[.weathernews]?.value?.current
+            : (ov?.results[.weathernews]?.value?.current ?? ov?.results[.ai]?.value?.current)
         let weatherText = vm.primaryWeatherText
         let todays = WeatherSource.allCases.compactMap { ov?.results[$0]?.value?.days.first }
         let highs = todays.compactMap(\.high)
@@ -241,31 +248,55 @@ private struct NowHeroCard: View {
                 WeatherGlyphView(text: weatherText, size: 58)
             }
 
-            // 3社信頼度・予報ズレ診断バッジ
-            if let report = vm.consensusReport {
-                ConsensusBadgeView(report: report)
+            // 4社信頼度・予報ズレ診断バッジ + AI成績表ボタン
+            HStack(spacing: 8) {
+                if let report = vm.consensusReport {
+                    ConsensusBadgeView(report: report)
+                }
+                if vm.aiMeta != nil {
+                    let aiColor = SoraColors.source(.ai, scheme: scheme)
+                    Button(action: onOpenAiScoreboard) {
+                        Text("AI成績 〉")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(aiColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(aiColor.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
-            // 3サイトの今日の一覧ミニサマリー
+            // 4社の今日の一覧ミニサマリー
             if !todays.isEmpty {
                 Divider().opacity(0.35)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ForEach(WeatherSource.allCases) { s in
                         if let d = ov?.results[s]?.value?.days.first {
-                            VStack(spacing: 3) {
-                                HStack(spacing: 4) {
-                                    SourceDot(source: s, size: 6)
-                                    Text(s.label)
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.75)
+                            Button {
+                                if s == .ai && vm.aiMeta != nil {
+                                    onOpenAiScoreboard()
                                 }
-                                WeatherGlyphView(text: d.weather, size: 20)
-                                Text("\(d.high.map { "\($0)°" } ?? "—") / \(d.low.map { "\($0)°" } ?? "—")")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                            } label: {
+                                VStack(spacing: 3) {
+                                    HStack(spacing: 3) {
+                                        SourceDot(source: s, size: 6)
+                                        Text(s.shortLabel)
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                    }
+                                    WeatherGlyphView(text: d.weather, size: 20)
+                                    Text("\(d.high.map { "\($0)°" } ?? "—")/\(d.low.map { "\($0)°" } ?? "—")")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
+                            .buttonStyle(.plain)
                         }
                     }
                 }
