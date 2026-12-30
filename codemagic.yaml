@@ -24,6 +24,11 @@ workflows:
         WIDGET_BUNDLE_ID: "app.sorakurabe.ios.widget"
         XCODE_SCHEME: "SoraKurabe"
         BUILD_OFFSET: "25"
+    when:
+      changeset:
+        includes:
+          - ios/
+          - codemagic.yaml
     triggering:
       events:
         - push
@@ -31,10 +36,6 @@ workflows:
         - pattern: main
           include: true
           source: true
-      changeset:
-        includes:
-          - ios/
-          - codemagic.yaml
     scripts:
       - name: Install XcodeGen and generate Xcode project
         script: |
