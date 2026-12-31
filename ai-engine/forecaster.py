@@ -23,7 +23,8 @@ DIRS16 = [
     "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西",
 ]
 
-_CACHE_TTL = 600.0  # 10分キャッシュ（緯度経度0.02°グリッド）
+_CACHE_TTL = 900.0  # 15分キャッシュ（緯度経度0.02°グリッド・Open-Meteoレート制限緩和）
+_STALE_FALLBACK_TTL = 7200.0  # Open-Meteo一時障害時は同日2時間以内のキャッシュへフォールバックして502を防止
 _DOM_CACHE_TTL = 300.0  # 国内3サイト5分キャッシュ
 _cache_lock = threading.Lock()
 _om_cache: dict[tuple[float, float], tuple[float, dict]] = {}
@@ -333,10 +334,14 @@ def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
     today_jst = datetime.datetime.now(JST).date().isoformat()
     key = (round(lat, 2), round(lon, 2), today_jst)
     now = time.time()
+    stale_hit = None
     with _cache_lock:
         hit = _om_cache.get(key)
-        if hit and now - hit[0] < _CACHE_TTL:
-            return hit[1]
+        if hit:
+            if now - hit[0] < _CACHE_TTL:
+                return hit[1]
+            if now - hit[0] < _STALE_FALLBACK_TTL:
+                stale_hit = hit[1]
 
     url = (
         "https://api.open-meteo.com/v1/forecast"
@@ -348,9 +353,24 @@ def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
         f"&models={','.join(GLOBAL_MODELS)}"
         "&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=10"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        data = json.loads(r.read().decode("utf-8"))
+    last_err = None
+    data = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            break
+        except Exception as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(0.8)
+
+    if data is None:
+        if stale_hit is not None:
+            print(f"[forecaster] Open-Meteo transient error ({last_err}); serving stale same-day cache for {key}", flush=True)
+            return stale_hit
+        raise last_err
 
     with _cache_lock:
         if len(_om_cache) > 500:

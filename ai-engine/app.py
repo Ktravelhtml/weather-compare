@@ -385,6 +385,7 @@ class Handler(BaseHTTPRequestHandler):
                 lon_v = float(lon_s) if lon_s is not None else None
                 return self._send(200, build_ai_full(lat_v, lon_v, city_q))
             except Exception as e:
+                print(f"[ai-full] ERROR lat={lat_s} lon={lon_s} city={city_q}: {e}", flush=True)
                 return self._send(502, {"enabled": False, "error": str(e)})
         if parsed.path == "/scoreboard":
             days = int((qs.get("days") or ["30"])[0])

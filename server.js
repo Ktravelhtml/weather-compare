@@ -172,7 +172,7 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const r = await fetch(`${AI_ENGINE_URL}/ai-full?${qs.toString()}`, {
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(22000),
       });
       const body = await r.json();
       return sendJson(res, r.status, body);
