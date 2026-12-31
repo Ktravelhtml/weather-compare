@@ -186,7 +186,7 @@ public enum WeatherSource: String, CaseIterable, Identifiable, Codable, Sendable
         case .weathernews: return "WN"
         case .yahoo: return "Yahoo"
         case .tenki: return "tenki"
-        case .ai: return "AI"
+        case .ai: return "ソラクラベAI"
         }
     }
 }

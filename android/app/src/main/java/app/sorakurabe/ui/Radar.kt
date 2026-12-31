@@ -342,18 +342,24 @@ private fun RadarMap(
         position = CameraPosition.fromLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat())
     }
 
-    // 都市切替でカメラ移動
+    // 都市切替でカメラ移動（MAPS_API_KEY 未設定時は GoogleMap 未初期化のため CameraUpdateFactory を呼ばない）
     LaunchedEffect(city.id) {
-        cameraPositionState.animate(
-            CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
-            450,
-        )
+        if (BuildConfig.MAPS_API_KEY.isNotBlank()) {
+            runCatching {
+                cameraPositionState.animate(
+                    CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
+                    450,
+                )
+            }
+        }
     }
     // ズームプリセット変更
     LaunchedEffect(zoomPreset) {
         val targetZ = zoomPreset.z.toFloat()
-        if (abs(cameraPositionState.position.zoom - targetZ) >= 0.6f) {
-            cameraPositionState.animate(CameraUpdateFactory.zoomTo(targetZ), 350)
+        if (BuildConfig.MAPS_API_KEY.isNotBlank() && abs(cameraPositionState.position.zoom - targetZ) >= 0.6f) {
+            runCatching {
+                cameraPositionState.animate(CameraUpdateFactory.zoomTo(targetZ), 350)
+            }
         }
     }
 
@@ -455,14 +461,16 @@ private fun RadarMap(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            if (isPanned) {
+            if (BuildConfig.MAPS_API_KEY.isNotBlank() && isPanned) {
                 FilledTonalIconButton(
                     onClick = {
                         scope.launch {
-                            cameraPositionState.animate(
-                                CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
-                                400,
-                            )
+                            runCatching {
+                                cameraPositionState.animate(
+                                    CameraUpdateFactory.newLatLngZoom(LatLng(city.lat, city.lon), zoomPreset.z.toFloat()),
+                                    400,
+                                )
+                            }
                         }
                     },
                     modifier = Modifier.size(36.dp),
@@ -470,17 +478,19 @@ private fun RadarMap(
                     Icon(Icons.Filled.MyLocation, "現在地へ戻る", Modifier.size(18.dp))
                 }
             }
-            FilledTonalIconButton(
-                onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn(), 250) } },
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(Icons.Filled.Add, "拡大", Modifier.size(18.dp))
-            }
-            FilledTonalIconButton(
-                onClick = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut(), 250) } },
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(Icons.Filled.Remove, "縮小", Modifier.size(18.dp))
+            if (BuildConfig.MAPS_API_KEY.isNotBlank()) {
+                FilledTonalIconButton(
+                    onClick = { scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.zoomIn(), 250) } } },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Filled.Add, "拡大", Modifier.size(18.dp))
+                }
+                FilledTonalIconButton(
+                    onClick = { scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.zoomOut(), 250) } } },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Filled.Remove, "縮小", Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -596,7 +606,7 @@ internal fun RainChart(points: List<RainPoint>, nowIndex: Int, selected: Int, on
                 if (!isNow && (p.time.minute % 15 != 0 || kotlin.math.abs(i - nowIndex) < 2)) return@forEachIndexed
                 val text = if (isNow) "今" else p.time.format(HHMM)
                 val layout = measurer.measure(text, if (isNow) nowStyle else labelStyle, softWrap = false, maxLines = 1)
-                val x = (slot * i + slot / 2 - layout.size.width / 2).coerceIn(0f, size.width - layout.size.width)
+                val x = (slot * i + slot / 2 - layout.size.width / 2).coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f))
                 drawText(layout, topLeft = Offset(x, chartH + 6.dp.toPx()))
             }
         }
@@ -612,7 +622,15 @@ internal fun RainChart(points: List<RainPoint>, nowIndex: Int, selected: Int, on
         sel?.let {
             val v = it.mmh
             "${it.time.format(HHMM)}（${if (it.forecast) "予報" else "実況"}）  " +
-                when { v == null -> "データなし"; v <= 0 -> "雨なし"; else -> "${rainName(v)}（${RainLevel.of(v)!!.let { l -> if (l == RainLevel.L0) "1mm/h未満" else "${l.label}mm/h以上" }}）" }
+                when {
+                    v == null -> "データなし"
+                    v <= 0 -> "雨なし"
+                    else -> {
+                        val lv = RainLevel.of(v)
+                        val lvStr = if (lv == null || lv == RainLevel.L0) "1mm/h未満" else "${lv.label}mm/h以上"
+                        "${rainName(v)}（$lvStr）"
+                    }
+                }
         }.orEmpty(),
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),

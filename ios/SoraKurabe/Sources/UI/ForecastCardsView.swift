@@ -161,11 +161,12 @@ private struct HourlySegmentView: View {
     let onRetry: () -> Void
 
     private let colWidth: CGFloat = 48
-    private let headWidth: CGFloat = 58
+    private let headWidth: CGFloat = 76
     private let srcHeaderH: CGFloat = 24
     private let iconRowH: CGFloat = 34
     private let valueRowH: CGFloat = 22
     private let chartH: CGFloat = 92
+    @State private var scrollOffsetX: CGFloat = 0
 
     var body: some View {
         if let bundle = state.data {
@@ -198,8 +199,9 @@ private struct HourlySegmentView: View {
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 7)
                                     Text(s.shortLabel)
-                                        .font(.caption2.weight(.bold))
+                                        .font(.system(size: 10, weight: .bold))
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .frame(width: headWidth, height: srcHeaderH, alignment: .leading)
 
@@ -230,24 +232,26 @@ private struct HourlySegmentView: View {
                             .padding(.top, 6)
                         }
 
-                        // 横スクロールする時間軸（3サイト共通）
+                        // 横スクロールする時間軸（4社共通・スティッキー日付ヘッダ付き）
                         ScrollView(.horizontal, showsIndicators: false) {
+                            let daySpans = buildDaySpans(times)
+                            let totalW = colWidth * CGFloat(times.count)
                             VStack(alignment: .leading, spacing: 0) {
-                                // 日行
-                                HStack(spacing: 0) {
-                                    ForEach(Array(times.enumerated()), id: \.element) { idx, t in
-                                        Group {
-                                            if idx == 0 || t.hour == 0 {
-                                                Text("\(t.date.day)(\(t.date.dowKanji))")
-                                                    .font(.system(size: 10, weight: .bold))
-                                                    .lineLimit(1)
-                                            } else {
-                                                Text("")
-                                            }
-                                        }
-                                        .frame(width: colWidth, height: 18, alignment: .leading)
+                                // スティッキー日付行（左端に追従し、次の日付が来たら押し出す）
+                                ZStack(alignment: .leading) {
+                                    Color.clear.frame(width: totalW, height: 18)
+                                    ForEach(daySpans, id: \.startIdx) { span in
+                                        let startX = CGFloat(span.startIdx) * colWidth
+                                        let maxX = max(startX, CGFloat(span.endIdx) * colWidth - 50)
+                                        let stickyX = min(max(scrollOffsetX, startX), maxX)
+                                        Text("\(span.date.day)(\(span.date.dowKanji))")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .lineLimit(1)
+                                            .frame(width: 50, height: 18, alignment: .leading)
+                                            .offset(x: stickyX)
                                     }
                                 }
+                                .frame(width: totalW, height: 18, alignment: .leading)
 
                                 // 時行
                                 HStack(spacing: 0) {
@@ -361,6 +365,11 @@ private struct HourlySegmentView: View {
                                 .padding(.top, 6)
                             }
                         }
+                        .onScrollGeometryChange(for: CGFloat.self) { geo in
+                            max(0, geo.contentOffset.x)
+                        } action: { _, newVal in
+                            scrollOffsetX = newVal
+                        }
                     }
 
                     // 取得失敗サイトがあれば通知
@@ -439,6 +448,25 @@ private struct HourlySegmentView: View {
             }
         }
         return out
+    }
+
+    private struct DaySpan {
+        let date: SimpleDate
+        let startIdx: Int
+        let endIdx: Int
+    }
+
+    private func buildDaySpans(_ times: [SimpleDateTime]) -> [DaySpan] {
+        var spans: [DaySpan] = []
+        var i = 0
+        while i < times.count {
+            let d = times[i].date
+            var j = i + 1
+            while j < times.count && times[j].date == d { j += 1 }
+            spans.append(DaySpan(date: d, startIdx: i, endIdx: j))
+            i = j
+        }
+        return spans
     }
 
     private func buildTimes(bySource: [WeatherSource: [SimpleDateTime: HourPoint]], from: SimpleDateTime) -> [SimpleDateTime] {
@@ -690,96 +718,212 @@ private struct DaysSegmentView: View {
     }
 }
 
-// MARK: - 週間 (最大10日間の3サイト比較 + 気温差「差」バッジ)
+// MARK: - 週間 (Android版と完全統一：横スクロール4社比較表 + 最高/最低気温グラフ)
 
 private struct WeeklySegmentView: View {
     @Environment(\.colorScheme) private var scheme
     let state: FeedState<WeatherBundle<[WeekDay]>>
     let onRetry: () -> Void
 
+    private let colWidth: CGFloat = 54
+    private let headWidth: CGFloat = 76
+    private let srcHeaderH: CGFloat = 24
+    private let iconRowH: CGFloat = 34
+    private let valueRowH: CGFloat = 22
+    private let chartH: CGFloat = 96
+
     var body: some View {
         if let bundle = state.data {
+            let today = JST.today()
             let bySource = buildMap(bundle)
-            let dates = Array(Set(bySource.values.flatMap(\.keys)).sorted().prefix(10))
+            let dates = Array(Set(bySource.values.flatMap(\.keys)).filter { $0 >= today }.sorted().prefix(14))
+            let allTemps = dates.flatMap { d in
+                WeatherSource.allCases.flatMap { s -> [Double] in
+                    guard let wd = bySource[s]?[d] else { return [] }
+                    return [wd.high.map(Double.init), wd.low.map(Double.init)].compactMap { $0 }
+                }
+            }
+            let tMin = floor(allTemps.min() ?? 0) - 1
+            let tMax = ceil(allTemps.max() ?? 30) + 1
 
             if dates.isEmpty {
                 Button("再試行", action: onRetry).liquidGlassButton()
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                VStack(spacing: 8) {
-                    // ヘッダ
-                    HStack {
-                        Text("日付")
-                            .frame(width: 52, alignment: .leading)
-                        ForEach(WeatherSource.allCases) { s in
-                            HStack(spacing: 3) {
-                                SourceDot(source: s, size: 6)
-                                Text(s.shortLabel)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-
-                    Divider().opacity(0.35)
-
-                    ForEach(dates, id: \.self) { date in
-                        let highs = WeatherSource.allCases.compactMap { bySource[$0]?[date]?.high }
-                        let hasDiff = (highs.max() ?? 0) - (highs.min() ?? 0) >= 3 && highs.count >= 2
-
-                        HStack(spacing: 4) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(date.mdText)(\(date.dowKanji))")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(dayColor(date))
-                                if hasDiff {
-                                    Text("差")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.orange))
-                                }
-                            }
-                            .frame(width: 52, alignment: .leading)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 0) {
+                        // 左固定ラベル列（Android版と統一）
+                        VStack(alignment: .leading, spacing: 0) {
+                            labelCell("日", height: 20)
+                            labelCell("曜", height: 22)
 
                             ForEach(WeatherSource.allCases) { s in
-                                if let wd = bySource[s]?[date] {
-                                    VStack(spacing: 2) {
-                                        WeatherGlyphView(text: wd.weather, size: 20)
-                                        HStack(spacing: 3) {
-                                            Text(wd.high.map { "\($0)" } ?? "—")
-                                                .foregroundStyle(SoraColors.high(scheme: scheme))
-                                            Text("/")
-                                                .foregroundStyle(.tertiary)
-                                            Text(wd.low.map { "\($0)" } ?? "—")
-                                                .foregroundStyle(SoraColors.low(scheme: scheme))
-                                        }
-                                        .font(.caption2.weight(.semibold).monospacedDigit())
-                                        if let pop = wd.pop {
-                                            Text("\(pop)%")
-                                                .font(.system(size: 9).monospacedDigit())
-                                                .foregroundStyle(pop >= 50 ? SoraColors.rain(scheme: scheme) : .secondary)
+                                HStack(spacing: 4) {
+                                    SourceDot(source: s, size: 7)
+                                    Text(s.shortLabel)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .frame(width: headWidth, height: srcHeaderH, alignment: .leading)
+
+                                labelCell("天気", height: iconRowH)
+                                labelCell("最高", height: valueRowH)
+                                labelCell("最低", height: valueRowH)
+                                labelCell("降水", height: valueRowH)
+                            }
+
+                            labelCell("差", height: valueRowH)
+
+                            VStack(alignment: .leading) {
+                                Text("\(Int(tMax))°")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("気温")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(tMin))°")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(width: headWidth, height: chartH, alignment: .leading)
+                            .padding(.top, 6)
+                        }
+
+                        // 横スクロールする日付軸（4社共通）
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            let totalW = colWidth * CGFloat(dates.count)
+                            VStack(alignment: .leading, spacing: 0) {
+                                // 日行
+                                HStack(spacing: 0) {
+                                    ForEach(Array(dates.enumerated()), id: \.element) { idx, d in
+                                        let label: String = {
+                                            if d == today { return "今日" }
+                                            if d == today.addingDays(1) { return "明日" }
+                                            if idx == 0 || d.day == 1 { return "\(d.month)/\(d.day)" }
+                                            return "\(d.day)"
+                                        }()
+                                        Text(label)
+                                            .font(.caption.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(d == today ? Color.accentColor : .primary)
+                                            .lineLimit(1)
+                                            .frame(width: colWidth, height: 20)
+                                    }
+                                }
+
+                                // 曜行
+                                HStack(spacing: 0) {
+                                    ForEach(dates, id: \.self) { d in
+                                        let dowText = (d == today || d == today.addingDays(1)) ? "\(d.day)(\(d.dowKanji))" : "(\(d.dowKanji))"
+                                        Text(dowText)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(dayColor(d))
+                                            .frame(width: colWidth, height: 22)
+                                    }
+                                }
+
+                                // 4ソースごとの横スクロールブロック
+                                ForEach(WeatherSource.allCases) { s in
+                                    let srcMap = bySource[s] ?? [:]
+
+                                    Rectangle()
+                                        .fill(SoraColors.source(s, scheme: scheme).opacity(0.4))
+                                        .frame(width: totalW, height: 1)
+                                        .frame(height: srcHeaderH, alignment: .center)
+
+                                    // 天気アイコン行
+                                    HStack(spacing: 0) {
+                                        ForEach(dates, id: \.self) { d in
+                                            Group {
+                                                if let wd = srcMap[d], !wd.weather.isEmpty {
+                                                    WeatherGlyphView(text: wd.weather, size: 24)
+                                                } else {
+                                                    Text("—").font(.caption2).foregroundStyle(.tertiary)
+                                                }
+                                            }
+                                            .frame(width: colWidth, height: iconRowH)
                                         }
                                     }
-                                    .frame(maxWidth: .infinity)
-                                } else {
-                                    Text("—")
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                        .frame(maxWidth: .infinity)
+
+                                    // 最高気温行
+                                    HStack(spacing: 0) {
+                                        ForEach(dates, id: \.self) { d in
+                                            Text(srcMap[d]?.high.map { "\($0)°" } ?? "—")
+                                                .font(.caption.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(srcMap[d]?.high != nil ? SoraColors.high(scheme: scheme) : .secondary)
+                                                .frame(width: colWidth, height: valueRowH)
+                                        }
+                                    }
+
+                                    // 最低気温行
+                                    HStack(spacing: 0) {
+                                        ForEach(dates, id: \.self) { d in
+                                            Text(srcMap[d]?.low.map { "\($0)°" } ?? "—")
+                                                .font(.caption.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(srcMap[d]?.low != nil ? SoraColors.low(scheme: scheme) : .secondary)
+                                                .frame(width: colWidth, height: valueRowH)
+                                        }
+                                    }
+
+                                    // 降水確率行
+                                    HStack(spacing: 0) {
+                                        ForEach(dates, id: \.self) { d in
+                                            let p = srcMap[d]?.pop
+                                            Text(p.map { "\($0)%" } ?? "—")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle((p ?? 0) >= 50 ? SoraColors.rain(scheme: scheme) : .secondary)
+                                                .frame(width: colWidth, height: valueRowH)
+                                        }
+                                    }
                                 }
+
+                                // 4社の最高気温の差（3°以上を強調）
+                                HStack(spacing: 0) {
+                                    ForEach(dates, id: \.self) { d in
+                                        let highs = WeatherSource.allCases.compactMap { bySource[$0]?[d]?.high }
+                                        Group {
+                                            if highs.count >= 2 {
+                                                let spread = (highs.max() ?? 0) - (highs.min() ?? 0)
+                                                if spread >= 3 {
+                                                    Text("\(spread)°")
+                                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1)
+                                                        .background(Capsule().fill(Color.orange))
+                                                } else {
+                                                    Text("\(spread)°")
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            } else {
+                                                Text("")
+                                            }
+                                        }
+                                        .frame(width: colWidth, height: valueRowH)
+                                    }
+                                }
+
+                                // 週間 最高(実線) / 最低(点線) 折れ線グラフ
+                                WeeklyTempChartCanvas(
+                                    dates: dates,
+                                    bySource: bySource,
+                                    tMin: tMin,
+                                    tMax: tMax,
+                                    colWidth: colWidth,
+                                    scheme: scheme
+                                )
+                                .frame(width: totalW, height: chartH)
+                                .padding(.top, 6)
                             }
                         }
-                        .padding(.vertical, 4)
-
-                        if date != dates.last {
-                            Divider().opacity(0.22)
-                        }
                     }
+
+                    Text("差＝4社の最高気温の差（3°以上を強調）。グラフは実線が最高、点線が最低。Yahoo!天気は8日分、ソラクラベAIは10日分です。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
         } else if state.loading {
@@ -789,6 +933,13 @@ private struct WeeklySegmentView: View {
             Button("再試行", action: onRetry).liquidGlassButton()
                 .frame(maxWidth: .infinity, minHeight: 120)
         }
+    }
+
+    private func labelCell(_ text: String, height: CGFloat) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(width: headWidth, height: height, alignment: .leading)
     }
 
     private func dayColor(_ date: SimpleDate) -> Color {
@@ -805,5 +956,63 @@ private struct WeeklySegmentView: View {
             }
         }
         return out
+    }
+}
+
+private struct WeeklyTempChartCanvas: View {
+    let dates: [SimpleDate]
+    let bySource: [WeatherSource: [SimpleDate: WeekDay]]
+    let tMin: Double
+    let tMax: Double
+    let colWidth: CGFloat
+    let scheme: ColorScheme
+
+    var body: some View {
+        Canvas { ctx, size in
+            let span = max(1.0, tMax - tMin)
+            let topPad: CGFloat = 10
+            let botPad: CGFloat = 10
+            let plotH = size.height - topPad - botPad
+
+            func yOf(_ temp: Double) -> CGFloat {
+                let norm = (temp - tMin) / span
+                return topPad + plotH * CGFloat(1.0 - norm)
+            }
+
+            // 横グリッド線
+            for gy in [topPad, (topPad + size.height - botPad) / 2, size.height - botPad] {
+                var gp = Path()
+                gp.move(to: CGPoint(x: 0, y: gy))
+                gp.addLine(to: CGPoint(x: size.width, y: gy))
+                ctx.stroke(gp, with: .color(.secondary.opacity(0.22)), style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
+            }
+
+            for source in WeatherSource.allCases {
+                let color = SoraColors.source(source, scheme: scheme)
+                for isHigh in [true, false] {
+                    var path = Path()
+                    var started = false
+                    for (i, d) in dates.enumerated() {
+                        guard let val = (isHigh ? bySource[source]?[d]?.high : bySource[source]?[d]?.low) else {
+                            started = false
+                            continue
+                        }
+                        let pt = CGPoint(x: (CGFloat(i) + 0.5) * colWidth, y: yOf(Double(val)))
+                        if !started {
+                            path.move(to: pt)
+                            started = true
+                        } else {
+                            path.addLine(to: pt)
+                        }
+                        let r: CGFloat = isHigh ? 2.5 : 2.0
+                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)), with: .color(color))
+                    }
+                    let style = isHigh
+                        ? StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                        : StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round, dash: [6, 5])
+                    ctx.stroke(path, with: .color(color), style: style)
+                }
+            }
+        }
     }
 }

@@ -353,7 +353,7 @@ fun App(vm: WeatherViewModel) {
                                     },
                                     onOpenAiScoreboard = { showAiScoreboard = true },
                                 )
-                                else -> RadarTab(st.radar.data!!, st.city, st.env.data?.radarLayers)
+                                else -> st.radar.data?.let { RadarTab(it, st.city, st.env.data?.radarLayers) } ?: Loading()
                             }
                         }
                     }
@@ -674,10 +674,10 @@ private fun TodayTab(
                     f.data == null && f.error != null -> Box(Modifier.padding(16.dp)) { SourceError(f.error, onRetry) }
                     f.data == null -> Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     else -> when (st.seg) {
-                        Seg.FIVE -> FiveMinContent(st.radar.data!!, onOpenRadar)
-                        Seg.HOURLY -> HourlyContent(st.hourly.data!!.results, onRetry)
+                        Seg.FIVE -> st.radar.data?.let { FiveMinContent(it, onOpenRadar) } ?: Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        Seg.HOURLY -> st.hourly.data?.let { HourlyContent(it.results, onRetry) } ?: Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         Seg.DAYS -> DaysContent(results, ok, st.aiMeta, onRetry, onOpenAiScoreboard)
-                        Seg.WEEK -> WeeklyContent(st.weekly.data!!.results, onRetry)
+                        Seg.WEEK -> st.weekly.data?.let { WeeklyContent(it.results, onRetry) } ?: Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     }
                 }
             }

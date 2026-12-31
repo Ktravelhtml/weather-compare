@@ -298,15 +298,18 @@ private fun DisasterMapBody(
         }
     }
 
-    // モード切替・地震選択に合わせてカメラを移動
+    // モード切替・地震選択に合わせてカメラを移動（MAPS_API_KEY 未設定時は呼ばない）
     LaunchedEffect(mode, selectedQuake?.id) {
+        if (BuildConfig.MAPS_API_KEY.isBlank()) return@LaunchedEffect
         val target = if (mode == DisasterMapMode.QUAKE) {
             val q = selectedQuake
             if (q?.lat != null && q.lon != null) LatLng(q.lat, q.lon) to 7.2f else LatLng(36.5, 137.8) to 5.0f
         } else {
             LatLng(36.8, 138.0) to 5.1f
         }
-        cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(target.first, target.second), 450)
+        runCatching {
+            cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(target.first, target.second), 450)
+        }
     }
 
     val regionPoints: List<List<List<LatLng>>> = remember(polygons) {
@@ -341,12 +344,14 @@ private fun DisasterMapBody(
                         w.lat != null && w.lon != null -> LatLng(w.lat, w.lon) to 7.0f
                         else -> null
                     }
-                    if (target != null) {
+                    if (target != null && BuildConfig.MAPS_API_KEY.isNotBlank()) {
                         scope.launch {
-                            cameraPositionState.animate(
-                                CameraUpdateFactory.newLatLngZoom(target.first, target.second),
-                                400,
-                            )
+                            runCatching {
+                                cameraPositionState.animate(
+                                    CameraUpdateFactory.newLatLngZoom(target.first, target.second),
+                                    400,
+                                )
+                            }
                         }
                     }
                 },
@@ -435,25 +440,29 @@ private fun DisasterMapBody(
                 StatusBarChip(st, bundle, onRefresh)
             }
 
-            // 右：ズーム・全国表示
-            Column(
-                Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                MapCircleButton(icon = Icons.Filled.Add, desc = "拡大") {
-                    scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn(), 250) }
-                }
-                MapCircleButton(icon = Icons.Filled.Remove, desc = "縮小") {
-                    scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut(), 250) }
-                }
-                MapCircleButton(icon = Icons.Outlined.CenterFocusWeak, desc = "全国表示に戻す") {
-                    val target = if (isQuake) LatLng(36.5, 137.8) to 5.0f else LatLng(36.8, 138.0) to 5.1f
-                    scope.launch {
-                        cameraPositionState.animate(
-                            CameraUpdateFactory.newLatLngZoom(target.first, target.second),
-                            350,
-                        )
+            // 右：ズーム・全国表示（MAPS_API_KEY 有効時のみ）
+            if (BuildConfig.MAPS_API_KEY.isNotBlank()) {
+                Column(
+                    Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    MapCircleButton(icon = Icons.Filled.Add, desc = "拡大") {
+                        scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.zoomIn(), 250) } }
+                    }
+                    MapCircleButton(icon = Icons.Filled.Remove, desc = "縮小") {
+                        scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.zoomOut(), 250) } }
+                    }
+                    MapCircleButton(icon = Icons.Outlined.CenterFocusWeak, desc = "全国表示に戻す") {
+                        val target = if (isQuake) LatLng(36.5, 137.8) to 5.0f else LatLng(36.8, 138.0) to 5.1f
+                        scope.launch {
+                            runCatching {
+                                cameraPositionState.animate(
+                                    CameraUpdateFactory.newLatLngZoom(target.first, target.second),
+                                    350,
+                                )
+                            }
+                        }
                     }
                 }
             }

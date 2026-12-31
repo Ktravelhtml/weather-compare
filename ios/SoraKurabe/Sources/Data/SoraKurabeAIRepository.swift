@@ -173,7 +173,7 @@ public actor SoraKurabeAIRepository {
             DayForecast(
                 label: d.label ?? (idx == 0 ? "今日" : "明日"),
                 date: parseSimpleDate(d.date),
-                weather: d.weather ?? "くもり",
+                weather: d.weather ?? "",
                 high: d.high,
                 low: d.low,
                 precip: d.precip ?? [],
@@ -187,7 +187,7 @@ public actor SoraKurabeAIRepository {
             guard let dt = parseSimpleDateTime(p.time) else { return nil }
             return HourPoint(
                 time: dt,
-                weather: p.weather ?? "くもり",
+                weather: p.weather ?? "",
                 temp: p.temp,
                 rainMm: p.rainMm,
                 pop: p.pop,
@@ -204,7 +204,7 @@ public actor SoraKurabeAIRepository {
 
         let weekly: [WeekDay] = (dec.weekly ?? []).compactMap { w in
             guard let d = parseSimpleDate(w.date) else { return nil }
-            return WeekDay(date: d, weather: w.weather ?? "くもり", high: w.high, low: w.low, pop: w.pop)
+            return WeekDay(date: d, weather: w.weather ?? "", high: w.high, low: w.low, pop: w.pop)
         }
 
         func mapRows(_ raw: [RawScoreRow]?) -> [AiScoreRow] {
