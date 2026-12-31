@@ -393,6 +393,19 @@ public final class WeatherViewModel {
 
     public func useLocation() {
         CityPrefs.setSelectedCityID(HERE_ID)
+        if let cached = CityPrefs.cachedHere(), city.id != HERE_ID {
+            city = cached
+            aiBriefing = nil
+            aiBriefingCityId = nil
+            aiChatMessages = []
+            aiMeta = nil
+            cancelAllTasks()
+            loadActiveFeeds(force: false)
+        }
+        // 直近5分以内に位置取得済みなら不要なGPS再取得をスキップしてガクガクを防止
+        if let last = locatedAt, Date().timeIntervalSince(last) < 300, city.id == HERE_ID {
+            return
+        }
         refreshLocation()
     }
 

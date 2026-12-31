@@ -142,17 +142,6 @@ public struct TodayView: View {
             .refreshable {
                 await vm.refresh()
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 55)
-                    .onEnded { val in
-                        guard abs(val.translation.width) > abs(val.translation.height) * 1.6 else { return }
-                        if val.translation.width < -55 {
-                            withAnimation(.snappy(duration: 0.25)) { vm.switchCityByOffset(1) }
-                        } else if val.translation.width > 55 {
-                            withAnimation(.snappy(duration: 0.25)) { vm.switchCityByOffset(-1) }
-                        }
-                    }
-            )
         }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAiScoreboard) {
