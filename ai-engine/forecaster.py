@@ -110,11 +110,14 @@ def _summarize_day_weather_from_hourly(
     if len(distinct_hours) < 12 or not (has_am_cov and has_pm_cov):
         return None
 
-    # 重要度A1: 部分欠損(<22h)で日別モデルが有意な降水(>=5mm)を示しているのに
-    # 取得できた時間別データにほとんど雨が無い場合は、欠損時間帯に降っている可能性が高いため日別モデルを優先
+    # 重要度A1: 1〜23時間の部分欠損(len < 24)で日別モデルが有意な降水(>=5mm)を示しているのに
+    # 取得できた時間別積算降水量が25%未満の場合、または24時間あっても日別>=15mmに対し時間別が完全乾燥(0.5mm未満)の場合は
+    # 日別モデルの判定を優先する（22時間の崖を撤廃し全欠損数・欠測位置で一貫判定）
     hourly_rain_sum = sum(max(0.0, float(mm or 0.0)) for _, _, mm in sorted_hours)
-    if len(distinct_hours) < 22 and daily_rain_mm is not None and daily_rain_mm >= 5.0:
-        if hourly_rain_sum < daily_rain_mm * 0.25:
+    if daily_rain_mm is not None:
+        if len(distinct_hours) < 24 and daily_rain_mm >= 5.0 and hourly_rain_sum < daily_rain_mm * 0.25:
+            return None
+        if daily_rain_mm >= 15.0 and hourly_rain_sum < 0.5:
             return None
 
     def _hour_kind(w: str | None, mm: float) -> str:
@@ -167,7 +170,8 @@ def _summarize_day_weather_from_hourly(
     all_dom = dominant(use)
 
     # 1) 日中の主要天気（base）を構築
-    if am_dom and pm_dom and am_dom != pm_dom:
+    is_two_phase = bool(am_dom and pm_dom and am_dom != pm_dom)
+    if is_two_phase:
         base = f"{am_dom}のち{pm_dom}"
     else:
         dom = am_dom or pm_dom or all_dom
@@ -188,41 +192,64 @@ def _summarize_day_weather_from_hourly(
         else:
             base = dom
 
-    # 2) 全24時間から重要イベント（雷雨・雪・雨）を時刻情報付きで構造化抽出
+    # 2) 全24時間から連続する時間区間ごとに重要イベント（雷雨・雪・雨）を抽出（重要度S2: 再発生を分離保持）
     events: list[dict] = []
-    for kind in ("雷雨", "雪", "雨"):
-        matched = [x for x in classified if x[1] == kind]
-        if not matched:
-            continue
-        hrs = len(matched)
-        tot_mm = sum(x[2] for x in matched)
-        first_h = matched[0][0]
-        last_h = matched[-1][0]
-        # 雷雨・雪は1時間でも重要。雨は日中1時間以上・深夜1時間以上・早朝2時間以上・または1.0mm以上で重要
-        if kind in ("雷雨", "雪"):
-            is_sig = True
+    cur_ev: dict | None = None
+    for h, k, mm in classified:
+        if k in ("雷雨", "雪", "雨"):
+            if cur_ev is not None and cur_ev["kind"] == k and (h - cur_ev["last_h"]) <= 2:
+                cur_ev["last_h"] = h
+                cur_ev["hrs"] += 1
+                cur_ev["tot_mm"] += mm
+                cur_ev["hours"].append(h)
+            else:
+                if cur_ev is not None:
+                    events.append(cur_ev)
+                cur_ev = {
+                    "kind": k,
+                    "first_h": h,
+                    "last_h": h,
+                    "hrs": 1,
+                    "tot_mm": mm,
+                    "hours": [h],
+                }
         else:
-            in_day_or_late = any(h >= 6 for h, _, _ in matched)
-            is_sig = in_day_or_late or hrs >= 2 or tot_mm >= 1.0
-        if is_sig:
-            events.append({
-                "kind": kind,
-                "first_h": first_h,
-                "last_h": last_h,
-                "hrs": hrs,
-                "tot_mm": tot_mm,
-            })
+            if cur_ev is not None:
+                events.append(cur_ev)
+                cur_ev = None
+    if cur_ev is not None:
+        events.append(cur_ev)
 
-    # 発生時刻順にソート（同時刻なら重要度順: 雷雨 > 雪 > 雨）
-    prio = {"雷雨": 0, "雪": 1, "雨": 2}
-    events.sort(key=lambda e: (e["first_h"], prio[e["kind"]]))
+    # 有意性フィルタ: 雷雨・雪は1時間でも重要。雨は日中/深夜1時間以上・早朝2時間以上・または1.0mm以上で重要
+    sig_events: list[dict] = []
+    for ev in events:
+        if ev["kind"] in ("雷雨", "雪"):
+            sig_events.append(ev)
+        else:
+            in_day_or_late = any(h >= 6 for h in ev["hours"])
+            if in_day_or_late or ev["hrs"] >= 2 or ev["tot_mm"] >= 1.0:
+                sig_events.append(ev)
 
-    def _is_represented(wx: str, kind: str) -> bool:
+    def _has_kind_token(wx: str, kind: str) -> bool:
+        """重要度S1: 普通雨の判定で雪や雷雨を普通雨の代替とみなさない（独立イベント保持）。"""
         if kind == "雷雨":
             return "雷" in wx
         if kind == "雪":
             return "雪" in wx
-        return any(tok in wx for tok in ("雨", "雪", "雷"))
+        return "雨" in wx.replace("雷雨", "")
+
+    def _event_covered_by_base(ev: dict) -> bool:
+        k = ev["kind"]
+        if not _has_kind_token(base, k):
+            return False
+        if is_two_phase:
+            # 「am_domのちpm_dom」: 午前主体の雨のあとに晴れて夜遅く再び雨になるケースを区別する
+            if am_dom == k and ev["first_h"] < 12:
+                return True
+            if pm_dom == k and ev["last_h"] >= 12:
+                return True
+            return False
+        return True
 
     def _time_prefix(first_h: int, last_h: int) -> str:
         if last_h <= 5:
@@ -237,7 +264,7 @@ def _summarize_day_weather_from_hourly(
             return "午後"
         return "一時"
 
-    missing = [ev for ev in events if not _is_represented(base, ev["kind"])]
+    missing = [ev for ev in sig_events if not _event_covered_by_base(ev)]
     if not missing:
         return base
 
@@ -253,20 +280,21 @@ def _summarize_day_weather_from_hourly(
         if base in ("晴れ", "くもり"):
             return f"{base}一時{ev['kind']}"
 
-    # 複数イベント（例: 早朝雪＋夜遅く雷雨）や base にすでに天気変化がある場合は時系列順で明確に表現
     head = base
     rest = list(missing)
-    # 早朝イベントが先頭で base に降水が無い場合、「早朝イベントのち日中base」に統合し残りを後ろへ時系列付加
-    if not base_has_precip and rest and rest[0]["last_h"] <= 5:
+    # 早朝イベントが先頭で base にその種類が含まれていない場合、「早朝イベントのちbase」に統合
+    if not is_two_phase and rest and rest[0]["last_h"] <= 5 and not _has_kind_token(head, rest[0]["kind"]):
         first_ev = rest.pop(0)
-        head = f"{first_ev['kind']}のち{pm_dom or am_dom or '晴れ'}"
+        head = f"{first_ev['kind']}のち{head}"
 
     supplements: list[str] = []
     for ev in rest:
-        if _is_represented(head, ev["kind"]):
-            continue
+        already_seen = _has_kind_token(head, ev["kind"])
         tp = _time_prefix(ev["first_h"], ev["last_h"])
-        if tp == "一時":
+        if already_seen:
+            # 重要度S2: 同種イベントの再発生（例: 朝雨→昼晴れ→夜遅く再び雨）
+            supplements.append(f"{tp}再び{ev['kind']}" if tp != "一時" else f"再び{ev['kind']}")
+        elif tp == "一時":
             supplements.append(f"一時{ev['kind']}")
         else:
             supplements.append(f"{tp}{ev['kind']}")
