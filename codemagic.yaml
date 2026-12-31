@@ -15,9 +15,9 @@ workflows:
     name: SoraKurabe iOS TestFlight (v2.3.0 / 4-Source AI)
     max_build_duration: 45
     instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: CodemagicSoraKurabe
     environment:
-      groups:
-        - sorakurabe_ios
       xcode: latest
       vars:
         BUNDLE_ID: "app.sorakurabe.ios"
