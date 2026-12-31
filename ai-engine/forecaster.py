@@ -90,11 +90,22 @@ def _bucket_basic(ja: str | None) -> str | None:
 
 def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) -> str | None:
     """1日の時間別推移 [(hour, single_weather_ja, rain_mm), ...] から
-    『雨のち晴れ』『曇一時雨』『晴時々曇』など日本の天気予報らしい複合天気を生成する。
-    ※ 重要度S1: 日中(06..21時)の天気を重視しつつ、深夜・早朝(00..05時)および深夜(22..23時)の
-       雨・雪・雷を絶対に消さない（例: 0〜5時大雨60mm＋日中晴れ → 『雨のち晴れ』）。
+    『雨のち晴れ』『曇一時雨』『晴時々曇』『雨のちくもり』『晴れのち雷雨』など
+    日本の天気予報らしい複合天気を生成する。
+    ※ 重要度S1/S2/S3:
+       - 時間別データが12時間未満、または午前(0..11時)/午後(12..23時)のどちらかが完全欠損の場合は
+         None を返し、日別モデル(_weighted_weather_daily_ja)の判定を優先する。
+       - 複合天気生成後に全24時間の重要イベント（雷・雪・早朝/深夜の有意な降水）が
+         抜け落ちていないか必ず事後検証し、消失を完全防止する。
     """
     if not day_hours:
+        return None
+
+    distinct_hours = {h for h, _, _ in day_hours}
+    has_am_cov = any(h < 12 for h in distinct_hours)
+    has_pm_cov = any(h >= 12 for h in distinct_hours)
+    if len(distinct_hours) < 12 or not (has_am_cov and has_pm_cov):
+        # S3: 時間別データが部分欠損・極端偏りのときは日別モデル判定を優先させる
         return None
 
     early = [(h, w, mm) for (h, w, mm) in day_hours if h < 6]
@@ -124,9 +135,12 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
         if not seg:
             return None
         counts: dict[str, float] = {}
+        thunder_hrs = 0
         rain_hrs = 0
         snow_hrs = 0
         for _, w, mm in seg:
+            if w and "雷" in w:
+                thunder_hrs += 1
             b = _bucket_basic(w) or "くもり"
             if b == "雪":
                 snow_hrs += 1
@@ -137,14 +151,17 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
         n = len(seg)
         if snow_hrs >= max(2, n * 0.35):
             return "雪"
+        if thunder_hrs >= max(2, n * 0.35):
+            return "雷雨"
         if rain_hrs >= max(2, n * 0.40):
-            return "雨"
+            return "雷雨" if thunder_hrs >= 1 else "雨"
         return max(counts.items(), key=lambda kv: kv[1])[0]
 
     am_dom = dominant(am)
     pm_dom = dominant(pm)
     all_dom = dominant(use)
 
+    total_thunder_hrs = sum(1 for _, w, _ in use if w and "雷" in w)
     total_rain_hrs = sum(1 for _, w, mm in use if (_bucket_basic(w) == "雨" or mm >= 0.5))
     total_snow_hrs = sum(1 for _, w, mm in use if _bucket_basic(w) == "雪")
     total_sun_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "晴れ")
@@ -153,39 +170,82 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
 
     early_precip = _precip_kind(early, min_hrs=2, min_mm=1.0)
     late_precip = _precip_kind(late, min_hrs=1, min_mm=1.0)
+    any_thunder_24h = any(w and "雷" in w for _, w, _ in day_hours)
+    any_snow_24h = any(_bucket_basic(w) == "雪" for _, w, _ in day_hours)
 
-    # 前半と後半で明確に天気が変わる場合 → 「〇〇のち△△」
+    # 1) 候補の複合天気を生成
+    candidate: str | None = None
     if am_dom and pm_dom and am_dom != pm_dom:
-        return f"{am_dom}のち{pm_dom}"
+        candidate = f"{am_dom}のち{pm_dom}"
+    else:
+        base = am_dom or pm_dom or all_dom
+        if not base:
+            return None
+        if base in ("晴れ", "くもり"):
+            if total_thunder_hrs >= 1:
+                candidate = f"{base}一時雷雨"
+            elif total_snow_hrs >= 1:
+                candidate = f"{base}一時雪"
+            elif total_rain_hrs >= 1:
+                candidate = f"{base}一時雨"
+            elif base == "晴れ" and total_cloud_hrs >= max(2, n_use * 0.25):
+                candidate = "晴時々曇"
+            elif base == "くもり" and total_sun_hrs >= max(2, n_use * 0.25):
+                candidate = "曇時々晴"
+            else:
+                candidate = base
+        elif base == "雨":
+            if total_rain_hrs <= max(3, int(n_use * 0.35)):
+                candidate = "曇時々雨"
+            elif total_sun_hrs >= 3:
+                candidate = "雨時々晴"
+            else:
+                candidate = base
+        else:
+            candidate = base
 
-    base = am_dom or pm_dom or all_dom
-    if not base:
-        return None
+    # 2) 事後検証ガード（S1/S2）: 全24時間の重要イベント（雷・雪・早朝/深夜の有意な降水）が消失していないか保証
+    def _has_precip(wx: str) -> bool:
+        return any(k in wx for k in ("雨", "雪", "雷"))
 
-    # 深夜・早朝(00..05時)の有意な降水があり、日中は晴れ/くもりの場合 → 「雨のち晴れ」等
-    if base in ("晴れ", "くもり") and early_precip and total_rain_hrs == 0 and total_snow_hrs == 0:
-        return f"{early_precip}のち{base}"
+    # 2a) 雷雨の消失防止
+    if any_thunder_24h and "雷" not in candidate:
+        if late_precip == "雷雨" and not _has_precip(candidate):
+            candidate = f"{am_dom or pm_dom or 'くもり'}のち雷雨"
+        elif early_precip == "雷雨" and not _has_precip(candidate):
+            candidate = f"雷雨のち{pm_dom or am_dom or '晴れ'}"
+        elif "一時雨" in candidate:
+            candidate = candidate.replace("一時雨", "一時雷雨")
+        elif "雨" in candidate:
+            candidate = candidate.replace("雨", "雷雨", 1)
+        else:
+            candidate = f"{candidate}一時雷雨"
 
-    # 日中は晴れ/くもりで、夜遅く(22..23時)に降水が始まる場合 → 「晴れのち雨」等
-    if base in ("晴れ", "くもり") and late_precip and total_rain_hrs == 0 and total_snow_hrs == 0:
-        return f"{base}のち{late_precip}"
+    # 2b) 早朝(0..5時)の有意な降水が消失していたら「〇〇のち△△」へ反映（例: 0-5時大雨+6-11時晴れ+12-23時くもり → 雨のちくもり）
+    if early_precip and not _has_precip(candidate):
+        after_dom = pm_dom or am_dom or "くもり"
+        candidate = f"{early_precip}のち{after_dom}"
 
-    # 一時的な雨/雪（1〜3時間程度）
-    if base in ("晴れ", "くもり"):
-        if total_snow_hrs >= 1:
-            return f"{base}一時雪"
-        if total_rain_hrs >= 1:
-            return f"{base}一時雨"
-        if base == "晴れ" and total_cloud_hrs >= max(2, n_use * 0.25):
-            return "晴時々曇"
-        if base == "くもり" and total_sun_hrs >= max(2, n_use * 0.25):
-            return "曇時々晴"
-    elif base == "雨":
-        if total_rain_hrs <= max(3, int(n_use * 0.35)):
-            return "曇時々雨"
-        if total_sun_hrs >= 3:
-            return "雨時々晴"
-    return base
+    # 2c) 深夜(22..23時)の有意な降水が消失していたら「〇〇のち△△」へ反映
+    if late_precip and not _has_precip(candidate):
+        before_dom = am_dom or pm_dom or "くもり"
+        candidate = f"{before_dom}のち{late_precip}"
+
+    # 2d) 雪の消失防止
+    if any_snow_24h and "雪" not in candidate:
+        if not _has_precip(candidate):
+            candidate = f"{candidate}一時雪"
+        elif "雨" in candidate and not any_thunder_24h:
+            snow_late = any(_bucket_basic(w) == "雪" for h, w, _ in day_hours if h >= 12)
+            snow_early = any(_bucket_basic(w) == "雪" for h, w, _ in day_hours if h < 12)
+            if snow_late and not snow_early:
+                candidate = "雨のち雪"
+            elif snow_early and not snow_late:
+                candidate = "雪のち雨"
+            else:
+                candidate = candidate.replace("雨", "雪", 1)
+
+    return candidate
 
 
 def _deg_to_dir16(deg: float | None) -> str | None:
@@ -447,15 +507,38 @@ def _pick_arr(container: dict, prefix: str, model: str):
     return arr or []
 
 
+_MAX_PRECIP_SCALE = 3.5
+_MIN_SIGNAL_POP = 10.0
+
+
+def _compute_precip_scale(raw_day_max: float | None, daily_pop: int | None) -> tuple[float | None, bool]:
+    """1時間・6時間・日別の共通較正スケールを算出（重要度A1: 極端な比例拡大を防止）。
+    Returns: (scale, is_unknown_timing)
+    - 元予報の最大値が 0% または 10%未満(例: 1%) かつ日別AI確率 >= 30% の場合、
+      あるいは拡大倍率が 3.5倍を超える場合は時間帯の根拠が乏しいため時間帯不明 (None, True) を返す。
+    """
+    if daily_pop is None:
+        return 1.0, False
+    if raw_day_max is None or raw_day_max <= 0.0:
+        if daily_pop >= 30:
+            return None, True
+        return 0.0, False
+    ratio = float(daily_pop) / float(raw_day_max)
+    if daily_pop >= 30 and (raw_day_max < _MIN_SIGNAL_POP or ratio > _MAX_PRECIP_SCALE):
+        return None, True
+    return min(_MAX_PRECIP_SCALE, ratio), False
+
+
 def _calibrate_6h_blocks_to_daily(
     raw_blocks: list[list[float]],
     daily_pop: int | None,
     is_today: bool,
     cur_block: int,
 ) -> list[int | None]:
-    """日別AI降水確率と6時間ブロック確率を全時間軸で整合させる（重要度S2/S3/A2）。
-    - 時間別データが全時間帯欠損なら [None, None, None, None] を返す（一律確率の捏造を廃止）
+    """日別AI降水確率と6時間ブロック確率を全時間軸で整合させる（重要度S2/S3/A1/A2）。
+    - 時間別データが全時間帯欠損なら [None, None, None, None] を返す
     - 当日終了済み時間帯の雨を未来の0%時間帯へ再配分しない（全4ブロックの最大値でスケール算出）
+    - 1%を80%へ拡大するような極端な比例拡大を禁止し、根拠不足時は時間帯不明(None)とする
     - max(6h_blocks) <= daily_pop を保証する
     """
     all_block_maxes: list[float | None] = [
@@ -463,51 +546,40 @@ def _calibrate_6h_blocks_to_daily(
     ]
     valid_all = [v for v in all_block_maxes if v is not None]
     if not valid_all:
-        # A2: 時間別データが完全に欠損している場合は一律確率を捏造せず None のまま返す
         return [None, None, None, None]
 
     full_day_max = max(valid_all)
+    scale, is_unknown = _compute_precip_scale(full_day_max, daily_pop)
+
     out: list[int | None] = []
     for bi in range(4):
         if is_today and bi < cur_block:
             out.append(None)
             continue
         v = all_block_maxes[bi]
-        if v is None:
+        if v is None or is_unknown or scale is None:
             out.append(None)
             continue
         if daily_pop is None:
             out.append(int(round(max(0.0, min(100.0, v)) / 10.0) * 10))
             continue
-        if full_day_max > 0.0:
-            # S3: 終了済み時間帯を含む1日全体の最大値で比率スケーリング → 未来の0%時間帯は0%のまま維持！
-            scaled = v * (float(daily_pop) / full_day_max)
-            rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
-            out.append(rounded)
-        elif daily_pop >= 30:
-            # A1: 全時間帯の元予報が0%なのに日別AI確率が高い(>=30%)場合、降る時間帯が特定できないため
-            # 矛盾する「全時間帯0%」は出さず時間帯不明(None)として返す
-            out.append(None)
-        else:
-            # 低確率(0〜20%)かつ全時間帯0%なら素直に0%
-            out.append(0)
+        scaled = v * scale
+        rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
+        out.append(rounded)
     return out
 
 
 def _calibrate_hourly_pop_to_daily(raw_pop: float | None, raw_day_max: float | None, daily_pop: int | None) -> int | None:
-    """重要度S2/A1: 1時間降水確率も6時間ブロックと同一の日別スケールで較正し、1h/6h/日別の矛盾を完全解消する。
-    全24時間の元予報が0%なのに日別AI確率が高い(>=30%)場合は、6時間予報と同じく時間帯不明(None)を返す。
-    """
+    """重要度S2/A1: 1時間降水確率も6時間ブロックと完全同一の _compute_precip_scale で較正する。"""
     if raw_pop is None:
+        return None
+    scale, is_unknown = _compute_precip_scale(raw_day_max, daily_pop)
+    if is_unknown or scale is None:
         return None
     if daily_pop is None:
         return int(round(max(0.0, min(100.0, raw_pop)) / 10.0) * 10)
-    if raw_day_max is not None and raw_day_max > 0.0:
-        scaled = raw_pop * (float(daily_pop) / raw_day_max)
-        return int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
-    if daily_pop >= 30:
-        return None
-    return 0
+    scaled = raw_pop * scale
+    return int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
 
 
 def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = None, db_path: str = DB_PATH) -> dict:

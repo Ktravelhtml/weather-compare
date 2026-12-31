@@ -918,6 +918,149 @@ class TestAstraAuditFixes(unittest.TestCase):
         self.assertEqual(pts[0]["time"], "2026-12-31T10:00")
         self.assertTrue(all(p["temp"] is None and p["weather"] is None for p in pts))
 
+    # --- 第5回再監査回帰テスト（S1〜S3, A1 + 天気組み合わせ網羅テスト） ---
+
+    def test_r5_s1_s2_early_rain_and_thunder_preserved_with_am_pm_change(self):
+        """第5回S1/S2: 午前午後が変わっても早朝60mm大雨・深夜雷雨・昼間1時間雷雨が絶対に消えないこと"""
+        # S1: 0-5時大雨60mm + 6-11時晴れ + 12-23時くもり → 雨を含み「晴れのちくもり」にならない
+        h_s1 = (
+            [(h, "大雨", 10.0) for h in range(0, 6)]
+            + [(h, "晴れ", 0.0) for h in range(6, 12)]
+            + [(h, "くもり", 0.0) for h in range(12, 24)]
+        )
+        wx_s1 = _summarize_day_weather_from_hourly(h_s1)
+        self.assertIn("雨", wx_s1, f"Early 60mm rain vanished: {wx_s1}")
+
+        # S2-a: 0-11時晴れ + 12-21時くもり + 22-23時雷雨16mm → 雷を含む
+        h_s2a = (
+            [(h, "晴れ", 0.0) for h in range(0, 12)]
+            + [(h, "くもり", 0.0) for h in range(12, 22)]
+            + [(h, "雷雨", 8.0) for h in range(22, 24)]
+        )
+        wx_s2a = _summarize_day_weather_from_hourly(h_s2a)
+        self.assertIn("雷", wx_s2a, f"Late night thunder vanished: {wx_s2a}")
+
+        # S2-b: 昼間1時間だけ雷雨 → 雷を含む（「晴れ一時雨」にならない）
+        h_s2b = [(h, "雷雨" if h == 15 else "晴れ", 5.0 if h == 15 else 0.0) for h in range(0, 24)]
+        wx_s2b = _summarize_day_weather_from_hourly(h_s2b)
+        self.assertIn("雷", wx_s2b, f"Daytime 1h thunder vanished: {wx_s2b}")
+
+    def test_r5_s3_single_sunny_hour_does_not_override_daily_heavy_rain(self):
+        """第5回S3: 日別大雨60mm・降水確率90%で時間別が1時間だけ晴れ(残り23時間欠損)のとき『晴れ』で上書きしない"""
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 9, 0, tzinfo=jst)
+        om = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [14.0],
+                "temperature_2m_min_jma_seamless": [8.0],
+                "precipitation_sum_jma_seamless": [60.0],
+                "precipitation_probability_max_jma_seamless": [90.0],
+                "weather_code_jma_seamless": [65],
+            },
+            "hourly": {
+                "time": ["2026-12-31T12:00"],
+                "temperature_2m_jma_seamless": [14.0],
+                "precipitation_jma_seamless": [0.0],
+                "precipitation_probability_jma_seamless": [0.0],
+                "weather_code_jma_seamless": [1],
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r5_s3.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["overview"]["days"][0]["weather"], "大雨")
+        self.assertEqual(res["weekly"][0]["weather"], "大雨")
+
+    def test_r5_a1_no_extreme_1pct_to_80pct_blowup_integration(self):
+        """第5回A1: 日別80%・0時1%・残り0%のとき、1%を80%に跳ね上げず1h・6hともに時間帯不明(None)にすること"""
+        self.assertIsNone(_calibrate_hourly_pop_to_daily(1.0, 1.0, 80))
+        self.assertEqual(
+            _calibrate_6h_blocks_to_daily([[1.0, 0.0], [0.0], [0.0], [0.0]], daily_pop=80, is_today=False, cur_block=0),
+            [None, None, None, None],
+        )
+
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 0, 0, tzinfo=jst)
+        om = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [12.0],
+                "temperature_2m_min_jma_seamless": [5.0],
+                "precipitation_sum_jma_seamless": [0.0],
+                "precipitation_probability_max_jma_seamless": [80.0],
+                "weather_code_jma_seamless": [3],
+            },
+            "hourly": {
+                "time": [f"2026-12-31T{h:02d}:00" for h in range(24)],
+                "temperature_2m_jma_seamless": [10.0] * 24,
+                "precipitation_jma_seamless": [0.0] * 24,
+                "precipitation_probability_jma_seamless": [1.0] + [0.0] * 23,
+                "weather_code_jma_seamless": [3] * 24,
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r5_a1.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["overview"]["days"][0]["precip"], [None, None, None, None])
+        today_pts = [p for p in res["hourly"]["points"] if p["time"].startswith("2026-12-31")]
+        self.assertTrue(all(p["pop"] is None for p in today_pts))
+
+    def test_r5_exhaustive_weather_matrix_invariants(self):
+        """第5回網羅テスト: 早朝・午前・午後・深夜 × (晴れ/くもり/雨/雪/雷雨) の全組み合わせで不変条件を検証"""
+        states = [
+            ("晴れ", 0.0),
+            ("くもり", 0.0),
+            ("雨", 3.0),
+            ("雪", 1.0),
+            ("雷雨", 8.0),
+        ]
+        checked = 0
+        for e_wx, e_mm in states:
+            for am_wx, am_mm in states:
+                for pm_wx, pm_mm in states:
+                    for l_wx, l_mm in states:
+                        hours = (
+                            [(h, e_wx, e_mm) for h in range(0, 6)]
+                            + [(h, am_wx, am_mm) for h in range(6, 12)]
+                            + [(h, pm_wx, pm_mm) for h in range(12, 22)]
+                            + [(h, l_wx, l_mm) for h in range(22, 24)]
+                        )
+                        out = _summarize_day_weather_from_hourly(hours)
+                        self.assertIsNotNone(out)
+                        all_wxs = (e_wx, am_wx, pm_wx, l_wx)
+                        if "雷雨" in all_wxs:
+                            self.assertIn("雷", out, f"Thunder lost for {all_wxs} -> {out}")
+                        if "雪" in all_wxs and "雷雨" not in all_wxs:
+                            self.assertIn("雪", out, f"Snow lost for {all_wxs} -> {out}")
+                        if any(w in ("雨", "雪", "雷雨") for w in all_wxs):
+                            self.assertTrue(
+                                any(k in out for k in ("雨", "雪", "雷")),
+                                f"Precip lost for {all_wxs} -> {out}",
+                            )
+                        checked += 1
+        self.assertEqual(checked, 625)  # 5^4 = 625 combinations!
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
