@@ -174,7 +174,7 @@ private struct HourlySegmentView: View {
             let bySource = buildLookup(bundle)
             let times = buildTimes(bySource: bySource, from: nowFloor)
             let allTemps = times.flatMap { t in
-                WeatherSource.allCases.compactMap { bySource[$0]?[t]?.temp }
+                WeatherSource.activeCases.compactMap { bySource[$0]?[t]?.temp }
             }
             let tMin = floor(allTemps.min() ?? 0) - 1
             let tMax = ceil(allTemps.max() ?? 30) + 1
@@ -195,7 +195,7 @@ private struct HourlySegmentView: View {
                             labelCell("日", height: 18)
                             labelCell("時", height: 24)
 
-                            ForEach(WeatherSource.allCases) { s in
+                            ForEach(WeatherSource.activeCases) { s in
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 7)
                                     Text(s.shortLabel)
@@ -264,7 +264,7 @@ private struct HourlySegmentView: View {
                                 }
 
                                 // サイトごとのブロック（Android版と統一）
-                                ForEach(WeatherSource.allCases) { s in
+                                ForEach(WeatherSource.activeCases) { s in
                                     let srcPts = bySource[s] ?? [:]
 
                                     // サイト色の細線帯
@@ -373,7 +373,7 @@ private struct HourlySegmentView: View {
                     }
 
                     // 取得失敗サイトがあれば通知
-                    let failed = WeatherSource.allCases.compactMap { s -> (WeatherSource, String)? in
+                    let failed = WeatherSource.activeCases.compactMap { s -> (WeatherSource, String)? in
                         if let e = bundle.results[s]?.errorMessage { return (s, e) }
                         return nil
                     }
@@ -442,7 +442,7 @@ private struct HourlySegmentView: View {
 
     private func buildLookup(_ bundle: WeatherBundle<HourlyForecast>) -> [WeatherSource: [SimpleDateTime: HourPoint]] {
         var out: [WeatherSource: [SimpleDateTime: HourPoint]] = [:]
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             if let pts = bundle.results[s]?.value?.points {
                 out[s] = Dictionary(pts.map { ($0.time, $0) }, uniquingKeysWith: { a, _ in a })
             }
@@ -500,7 +500,7 @@ private struct HourlyTempChartCanvas: View {
                 return topPad + plotH * CGFloat(1.0 - norm)
             }
 
-            for source in WeatherSource.allCases {
+            for source in WeatherSource.activeCases {
                 let color = SoraColors.source(source, scheme: scheme)
                 var path = Path()
                 var started = false
@@ -557,7 +557,7 @@ private struct DaysSegmentView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.secondary)
 
-                        ForEach(WeatherSource.allCases) { s in
+                        ForEach(WeatherSource.activeCases) { s in
                             if let ov = bundle.results[s]?.value, dayIdx < ov.days.count {
                                 dayRow(source: s, day: ov.days[dayIdx])
                             } else if let err = bundle.results[s]?.errorMessage {
@@ -581,7 +581,7 @@ private struct DaysSegmentView: View {
                     Text("現在の観測値")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
-                    ForEach(WeatherSource.allCases) { s in
+                    ForEach(WeatherSource.activeCases) { s in
                         let cur = bundle.results[s]?.value?.current
                         HStack(spacing: 8) {
                             SourceDot(source: s, size: 7)
@@ -738,7 +738,7 @@ private struct WeeklySegmentView: View {
             let bySource = buildMap(bundle)
             let dates = Array(Set(bySource.values.flatMap(\.keys)).filter { $0 >= today }.sorted().prefix(14))
             let allTemps = dates.flatMap { d in
-                WeatherSource.allCases.flatMap { s -> [Double] in
+                WeatherSource.activeCases.flatMap { s -> [Double] in
                     guard let wd = bySource[s]?[d] else { return [] }
                     return [wd.high.map(Double.init), wd.low.map(Double.init)].compactMap { $0 }
                 }
@@ -757,7 +757,7 @@ private struct WeeklySegmentView: View {
                             labelCell("日", height: 20)
                             labelCell("曜", height: 22)
 
-                            ForEach(WeatherSource.allCases) { s in
+                            ForEach(WeatherSource.activeCases) { s in
                                 HStack(spacing: 4) {
                                     SourceDot(source: s, size: 7)
                                     Text(s.shortLabel)
@@ -825,7 +825,7 @@ private struct WeeklySegmentView: View {
                                 }
 
                                 // 4ソースごとの横スクロールブロック
-                                ForEach(WeatherSource.allCases) { s in
+                                ForEach(WeatherSource.activeCases) { s in
                                     let srcMap = bySource[s] ?? [:]
 
                                     Rectangle()
@@ -882,7 +882,7 @@ private struct WeeklySegmentView: View {
                                 // 4社の最高気温の差（3°以上を強調）
                                 HStack(spacing: 0) {
                                     ForEach(dates, id: \.self) { d in
-                                        let highs = WeatherSource.allCases.compactMap { bySource[$0]?[d]?.high }
+                                        let highs = WeatherSource.activeCases.compactMap { bySource[$0]?[d]?.high }
                                         Group {
                                             if highs.count >= 2 {
                                                 let spread = (highs.max() ?? 0) - (highs.min() ?? 0)
@@ -950,7 +950,7 @@ private struct WeeklySegmentView: View {
 
     private func buildMap(_ bundle: WeatherBundle<[WeekDay]>) -> [WeatherSource: [SimpleDate: WeekDay]] {
         var out: [WeatherSource: [SimpleDate: WeekDay]] = [:]
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             if let list = bundle.results[s]?.value {
                 out[s] = Dictionary(list.map { ($0.date, $0) }, uniquingKeysWith: { a, _ in a })
             }
@@ -987,7 +987,7 @@ private struct WeeklyTempChartCanvas: View {
                 ctx.stroke(gp, with: .color(.secondary.opacity(0.22)), style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
             }
 
-            for source in WeatherSource.allCases {
+            for source in WeatherSource.activeCases {
                 let color = SoraColors.source(source, scheme: scheme)
                 for isHigh in [true, false] {
                     var path = Path()

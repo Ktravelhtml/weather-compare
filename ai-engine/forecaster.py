@@ -376,43 +376,53 @@ def _calibrate_6h_blocks_to_daily(
     is_today: bool,
     cur_block: int,
 ) -> list[int | None]:
-    """日別AI降水確率と6時間ブロック確率を整合させる。
-    - 全ブロック欠損または daily_pop is None の場合は None のまま返す（0%を捏造しない）
-    - 有効な6時間ブロックの最大値が日別降水確率と大きく矛盾しないよう比率を保って較正し、
-      max(6h_blocks) <= daily_pop を保証する。
+    """日別AI降水確率と6時間ブロック確率を全時間軸で整合させる（重要度S2/S3/A2）。
+    - 時間別データが全時間帯欠損なら [None, None, None, None] を返す（一律確率の捏造を廃止）
+    - 当日終了済み時間帯の雨を未来の0%時間帯へ再配分しない（全4ブロックの最大値でスケール算出）
+    - max(6h_blocks) <= daily_pop を保証する
     """
-    raw_vals: list[float | None] = []
+    all_block_maxes: list[float | None] = [
+        max(raw_blocks[bi]) if raw_blocks[bi] else None for bi in range(4)
+    ]
+    valid_all = [v for v in all_block_maxes if v is not None]
+    if not valid_all:
+        # A2: 時間別データが完全に欠損している場合は一律確率を捏造せず None のまま返す
+        return [None, None, None, None]
+
+    full_day_max = max(valid_all)
+    out: list[int | None] = []
     for bi in range(4):
         if is_today and bi < cur_block:
-            raw_vals.append(None)
-        elif raw_blocks[bi]:
-            raw_vals.append(max(raw_blocks[bi]))
-        else:
-            raw_vals.append(None)
-
-    valid_vals = [v for v in raw_vals if v is not None]
-    if not valid_vals:
-        if daily_pop is None:
-            return [None, None, None, None]
-        return [None if (is_today and bi < cur_block) else daily_pop for bi in range(4)]
-
-    if daily_pop is None:
-        return [None if v is None else int(round(max(0.0, min(100.0, v)) / 10.0) * 10) for v in raw_vals]
-
-    max_raw = max(valid_vals)
-    out: list[int | None] = []
-    for v in raw_vals:
+            out.append(None)
+            continue
+        v = all_block_maxes[bi]
         if v is None:
             out.append(None)
             continue
-        if max_raw > 0:
-            # 時間帯の相対形状（どの時間帯が一番降りやすいか）を保ちつつ、日別AI確率へ較正
-            scaled = v * (float(daily_pop) / max_raw)
+        if daily_pop is None:
+            out.append(int(round(max(0.0, min(100.0, v)) / 10.0) * 10))
+            continue
+        if full_day_max > 0.0:
+            # S3: 終了済み時間帯を含む1日全体の最大値で比率スケーリング → 未来の0%時間帯は0%のまま維持！
+            scaled = v * (float(daily_pop) / full_day_max)
+            rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
+            out.append(rounded)
         else:
-            scaled = float(daily_pop) if daily_pop > 0 else 0.0
-        rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
-        out.append(rounded)
+            # 全時間帯が0%なら0%のまま（架空の雨確率を捏造しない）
+            out.append(0)
     return out
+
+
+def _calibrate_hourly_pop_to_daily(raw_pop: float | None, raw_day_max: float | None, daily_pop: int | None) -> int | None:
+    """重要度S2: 1時間降水確率も6時間ブロックと同一の日別スケールで較正し、1h/6h/日別の矛盾を完全解消する。"""
+    if raw_pop is None:
+        return None
+    if daily_pop is None:
+        return int(round(max(0.0, min(100.0, raw_pop)) / 10.0) * 10)
+    if raw_day_max is not None and raw_day_max > 0.0:
+        scaled = raw_pop * (float(daily_pop) / raw_day_max)
+        return int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
+    return 0
 
 
 def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = None, db_path: str = DB_PATH) -> dict:
@@ -437,10 +447,18 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
     with get_conn(db_path) as conn:
         models = _load_active_models(conn, nearest["id"])
         since = (today_date - datetime.timedelta(days=30)).isoformat()
-        # 実運用成績: まず翌日予報(lead=1)を参照し、無ければ当日+翌日合算(lead=None)を表示して国内3社も初日から比較可能に
+        # 重要度A1: 実運用ランキングと liveSampleDays は必ず同一 lead_days から集計する
         live_ranking_lead1 = _query_ranking(conn, "daily_scores", nearest["id"], 1, since)
-        live_ranking_all = _query_ranking(conn, "daily_scores", nearest["id"], None, since)
-        live_ranking = live_ranking_lead1 if live_ranking_lead1 else live_ranking_all
+        live_ranking_lead0 = _query_ranking(conn, "daily_scores", nearest["id"], 0, since)
+        if live_ranking_lead1:
+            selected_live_lead = 1
+            live_ranking = live_ranking_lead1
+        elif live_ranking_lead0:
+            selected_live_lead = 0
+            live_ranking = live_ranking_lead0
+        else:
+            selected_live_lead = 1
+            live_ranking = []
         backtest_ranking = _query_ranking(conn, "backtest_scores", nearest["id"], 1, since)
         obs_count = conn.execute(
             "SELECT COUNT(*) FROM amedas_observations WHERE city_id = ?", (nearest["id"],)
@@ -450,8 +468,8 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             (nearest["id"],),
         ).fetchone()[0]
         live_ai_days = conn.execute(
-            "SELECT COUNT(DISTINCT target_date) FROM daily_scores WHERE city_id = ? AND source_id = 'ai_blend' AND target_date >= ?",
-            (nearest["id"], since),
+            "SELECT COUNT(DISTINCT target_date) FROM daily_scores WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?",
+            (nearest["id"], selected_live_lead, since),
         ).fetchone()[0]
 
     m0_by_t = {t: models.get((0, t)) or models.get((1, t)) for t in ("tmax", "tmin", "rain")}
@@ -619,6 +637,7 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         tomorrow_str: [[], [], [], []],
     }
     day_hours_map: dict[str, list[tuple[int, str, float]]] = {}
+    day_raw_max_pop: dict[str, float] = {}
 
     for i, ts in enumerate(h_times):
         d_str = ts[:10]
@@ -651,7 +670,12 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         raw_pop_h = _weighted_avg(pop_vals, w_rain)
         if raw_pop_h is None and cal_mm is not None:
             raw_pop_h = min(90.0, cal_mm * 35.0) if cal_mm >= 0.1 else 0.0
-        cal_pop = int(round(max(0.0, min(100.0, raw_pop_h)) / 10.0) * 10) if raw_pop_h is not None else None
+        if raw_pop_h is not None:
+            raw_pop_clamped = max(0.0, min(100.0, float(raw_pop_h)))
+            prev_max = day_raw_max_pop.get(d_str)
+            day_raw_max_pop[d_str] = raw_pop_clamped if prev_max is None else max(prev_max, raw_pop_clamped)
+        else:
+            raw_pop_clamped = None
         cal_ws = round(_weighted_avg(ws_vals, w_temp), 1) if ws_vals else None
         cal_wd = _deg_to_dir16(_weighted_circular_deg(wd_vals, w_temp))
         cal_hum = int(round(_weighted_avg(hum_vals, w_temp))) if hum_vals else None
@@ -662,9 +686,9 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         if wx_hourly:
             day_hours_map.setdefault(d_str, []).append((hh, wx_hourly, cal_mm or 0.0))
 
-        if d_str in block_pops and cal_pop is not None:
+        if d_str in block_pops and raw_pop_clamped is not None:
             b_idx = min(3, hh // 6)
-            block_pops[d_str][b_idx].append(float(cal_pop))
+            block_pops[d_str][b_idx].append(raw_pop_clamped)
 
         if ts == now_hour_str or (current_out is None and ts >= now_hour_str):
             current_out = {
@@ -681,11 +705,17 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "weather": wx_hourly,
                 "temp": cal_t,
                 "rainMm": cal_mm,
-                "pop": cal_pop,
+                "pop": raw_pop_clamped,
                 "wind": cal_ws,
                 "windDir": cal_wd,
                 "humidity": cal_hum,
             })
+
+    # 2b) 重要度S2: 1時間ごとの降水確率を日別AI降水確率と同一スケールで較正（1h/6h/日別を完全整合）
+    for pt in hourly_out:
+        d_str = pt["time"][:10]
+        d_pop = (daily_info.get(d_str) or {}).get("rainProb")
+        pt["pop"] = _calibrate_hourly_pop_to_daily(pt["pop"], day_raw_max_pop.get(d_str), d_pop)
 
     # 3) 今日明日 + 週間10日を組み立て（時間別推移から複合天気を生成＆6時間確率を日別確率に整合較正）
     cur_block = min(3, now_jst.hour // 6)
@@ -792,7 +822,7 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         "scoreboard": {
             "cityName": nearest["name"],
             "days": 30,
-            "leadDays": 1,
+            "leadDays": selected_live_lead,
             "rankingMode": ranking_mode,
             "liveSampleDays": live_ai_days,
             "trainSamples": train_samples,

@@ -144,6 +144,39 @@ CREATE TABLE IF NOT EXISTS job_runs (
     status TEXT NOT NULL,
     summary TEXT
 );
+
+-- 不正時刻（事後・遅延発表）で隔離された採点レコード（実運用成績から完全除外）
+CREATE TABLE IF NOT EXISTS quarantined_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    city_id TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    lead_days INTEGER NOT NULL,
+    source_id TEXT NOT NULL,
+    abs_err_tmax REAL,
+    abs_err_tmin REAL,
+    rain_pred_prob REAL,
+    rain_hit INTEGER,
+    brier_score REAL,
+    issued_at TEXT,
+    reason TEXT,
+    quarantined_at TEXT NOT NULL
+);
+
+-- 不正時刻（事後・遅延発表）で隔離された実運用スナップショット（学習から完全除外）
+CREATE TABLE IF NOT EXISTS quarantined_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    city_id TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    lead_days INTEGER NOT NULL,
+    source_id TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    tmax REAL,
+    tmin REAL,
+    precip_prob REAL,
+    precip_mm REAL,
+    reason TEXT,
+    quarantined_at TEXT NOT NULL
+);
 """
 
 

@@ -8,7 +8,13 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-from collector import bootstrap_history, collect_amedas_for_date, collect_snapshots, score_date
+from collector import (
+    bootstrap_history,
+    collect_amedas_for_date,
+    collect_snapshots,
+    sanitize_invalid_live_records,
+    score_date,
+)
 from config import CITIES, CITY_BY_ID, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS, SOURCE_LABELS
 from db import get_conn, init_db
 from forecaster import build_ai_full
@@ -45,9 +51,11 @@ def _has_job_errors(res) -> bool:
             return True
         exp_dom = expected_cities * len(DOMESTIC_SOURCES)
         exp_glob = expected_cities * len(GLOBAL_MODELS)
-        if int(snap.get("saved_domestic", 0)) < exp_dom:
+        total_dom = int(snap.get("saved_domestic", 0)) + int(snap.get("preserved_domestic", 0))
+        total_glob = int(snap.get("saved_global", 0)) + int(snap.get("preserved_global", 0))
+        if total_dom < exp_dom:
             return True
-        if int(snap.get("saved_global", 0)) < exp_glob:
+        if total_glob < exp_glob:
             return True
     pred = res.get("pred")
     if isinstance(pred, dict):
@@ -403,7 +411,12 @@ def main():
         cmd = sys.argv[1]
         if cmd == "bootstrap":
             days = int(sys.argv[2]) if len(sys.argv) > 2 else 365
-            print(json.dumps(_run_job("bootstrap", lambda: bootstrap_history(days=days)), ensure_ascii=False, indent=2))
+            city_ids = [x.strip() for x in sys.argv[3].split(",") if x.strip()] if len(sys.argv) > 3 and sys.argv[3] != "all" else None
+            skip_s1 = (len(sys.argv) > 4 and sys.argv[4] == "skip_s1")
+            print(json.dumps(_run_job("bootstrap", lambda: bootstrap_history(days=days, city_ids=city_ids, chunk_days=30, skip_s1=skip_s1)), ensure_ascii=False, indent=2))
+            return
+        if cmd == "sanitize":
+            print(json.dumps(_run_job("sanitize", sanitize_invalid_live_records), ensure_ascii=False, indent=2))
             return
         if cmd == "snapshot":
             ld = int(sys.argv[2]) if len(sys.argv) > 2 else 0

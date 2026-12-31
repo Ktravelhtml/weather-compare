@@ -8,6 +8,7 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.preprocessing import StandardScaler
 
+from collector import _is_valid_sealed_timestamp
 from config import ALL_SOURCES, CITIES, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS
 from db import get_conn
 
@@ -40,6 +41,9 @@ def _load_dataset(conn, city_id: str, lead_days: int) -> list[dict]:
     ).fetchall()
     by_date: dict[str, dict] = {}
     for s in snaps:
+        # 重要度S4: 実運用(is_bootstrap=0)スナップショットは学習時にも発表時刻を検証し事後・遅延データを除外
+        if not s["is_bootstrap"] and not _is_valid_sealed_timestamp(s["issued_at"], s["target_date"], lead_days):
+            continue
         by_date.setdefault(s["target_date"], {})[s["source_id"]] = dict(s)
 
     records = []

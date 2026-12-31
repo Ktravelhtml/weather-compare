@@ -12,6 +12,7 @@ settings:
     MARKETING_VERSION: "2.3.0"
     CURRENT_PROJECT_VERSION: "25"
     SORA_AI_API_KEY: ""
+    PRIVATE_AI_FORECAST_ENABLED: "true"
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: "6TRAG8CLMF"
     CODE_SIGN_STYLE: Automatic
@@ -54,6 +55,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
         SoraAIAPIKey: $(SORA_AI_API_KEY)
+        PrivateAIForecastEnabled: $(PRIVATE_AI_FORECAST_ENABLED)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sorakurabe.ios
@@ -87,6 +89,7 @@ targets:
         CFBundleDisplayName: ソラクラベ ウィジェット
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        PrivateAIForecastEnabled: $(PRIVATE_AI_FORECAST_ENABLED)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:

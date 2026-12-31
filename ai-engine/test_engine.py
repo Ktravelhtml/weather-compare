@@ -8,17 +8,27 @@ from unittest.mock import patch
 import numpy as np
 
 from app import _has_job_errors, _query_score_table
-from collector import _fetch_amedas_day, _is_valid_sealed_timestamp, bootstrap_history, score_date
+from collector import (
+    _fetch_amedas_day,
+    _get_json_with_retry,
+    _is_valid_sealed_timestamp,
+    bootstrap_history,
+    collect_snapshots,
+    sanitize_invalid_live_records,
+    score_date,
+)
 from config import ALL_SOURCES, CITIES, GLOBAL_MODELS
 from db import get_conn, init_db
 from forecaster import (
     _calibrate_6h_blocks_to_daily,
+    _calibrate_hourly_pop_to_daily,
     _summarize_day_weather_from_hourly,
     _wmo_to_ja_hourly,
     build_ai_full,
 )
 from trainer import (
     _build_features_for_record,
+    _load_dataset,
     compute_confidence,
     generate_predictions,
     predict_day_from_smap,
@@ -342,6 +352,181 @@ class TestAstraAuditFixes(unittest.TestCase):
         # 1日中くもりで1時間だけ雨 = 「くもり一時雨」
         hours2 = [(h, "雨" if h == 15 else "くもり", 1.0 if h == 15 else 0.0) for h in range(6, 21)]
         self.assertEqual(_summarize_day_weather_from_hourly(hours2), "くもり一時雨")
+
+    # --- 再監査回帰テスト（S1〜S4, A1〜A3） ---
+
+    def test_re_s1_bootstrap_30day_chunks_and_retry(self):
+        """再監査S1: 30日分割とタイムアウト自動再試行＋欠損率レポートが機能すること"""
+        calls = {"n": 0}
+
+        def flaky_get(url, timeout=35):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("simulated read timeout")
+            return {"hourly": {"time": []}}
+
+        with patch("collector._get_json", side_effect=flaky_get), patch("collector.time.sleep"):
+            res = _get_json_with_retry("https://example.invalid/test", retries=3, backoff=0.01)
+        self.assertEqual(res, {"hourly": {"time": []}})
+        self.assertEqual(calls["n"], 2)
+
+        chunk_urls = []
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_re_s1.db")
+            init_db(db_path)
+
+            def cap_get(url, timeout=35, retries=3, backoff=2.0):
+                chunk_urls.append(url)
+                return {"hourly": {"time": []}}
+
+            with patch("collector._get_json_with_retry", side_effect=cap_get), \
+                 patch("collector.time.sleep"):
+                out = bootstrap_history(days=90, city_ids=["sendai"], chunk_days=30, skip_s1=True, db_path=db_path)
+        self.assertEqual(len(chunk_urls), 3, f"90 days / 30-day chunks must issue 3 calls, got {len(chunk_urls)}")
+        self.assertIn("sendai", out["missing_report"])
+
+    def test_re_s2_hourly_6h_daily_precip_all_calibrated(self):
+        """再監査S2: 1時間・6時間・日別降水確率が全時間軸で矛盾しないこと（尼崎1/1ケース）"""
+        raw_h = [70.0, 60.0, 30.0, 10.0, 10.0, 0.0]
+        raw_day_max = max(raw_h)
+        cal_h = [_calibrate_hourly_pop_to_daily(v, raw_day_max, daily_pop=20) for v in raw_h]
+        cal_6h = _calibrate_6h_blocks_to_daily([raw_h, [0.0], [10.0], [10.0]], daily_pop=20, is_today=False, cur_block=0)
+        self.assertEqual(cal_h[0], 20)
+        self.assertTrue(all(v <= 20 for v in cal_h), f"Hourly exceeded daily 20%: {cal_h}")
+        self.assertEqual(cal_6h[0], max(cal_h))
+        self.assertTrue(all(v <= 20 for v in cal_6h if v is not None))
+
+    def test_re_s3_morning_rain_not_redistributed_to_future_blocks(self):
+        """再監査S3: 朝に雨が降った後、午後の0%時間帯へ100%を再配分しないこと"""
+        cal = _calibrate_6h_blocks_to_daily([[100.0], [0.0], [0.0], [0.0]], daily_pop=100, is_today=True, cur_block=1)
+        self.assertEqual(cal, [None, 0, 0, 0])
+
+    def test_re_a2_missing_hourly_blocks_returns_all_none(self):
+        """再監査A2: 時間別データが完全欠損のとき一律80%を捏造せず全Noneを返すこと"""
+        cal = _calibrate_6h_blocks_to_daily([[], [], [], []], daily_pop=80, is_today=False, cur_block=0)
+        self.assertEqual(cal, [None, None, None, None])
+
+    def test_re_s4_quarantine_invalid_2135_live_records_and_training_filter(self):
+        """再監査S4: 12/30 21:35 の当日予報(lead=0)が学習から除外され、sanitize で隔離されること"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_re_s4.db")
+            init_db(db_path)
+            with get_conn(db_path) as conn:
+                conn.execute(
+                    "INSERT INTO amedas_observations (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum, obs_rain_1mm, source_kind, fetched_at) VALUES ('amagasaki', '2026-12-30', '62051', 12.0, 5.0, 0.0, 0, 'amedas_point', '2026-12-31T00:30:00+09:00')"
+                )
+                # 不正な 21:35 当日予報(lead=0) + 正常な前日18:30(lead=1)
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', '2026-12-30', 0, 'jma_seamless', '2026-12-30T21:35:00+09:00', 12.0, 5.0, 0.0, 0)"
+                )
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', '2026-12-30', 1, 'jma_seamless', '2026-12-29T18:30:00+09:00', 12.5, 5.0, 0.0, 0)"
+                )
+                conn.execute(
+                    "INSERT INTO ai_predictions (city_id, target_date, lead_days, model_version_ids_json, pred_tmax, pred_tmin, pred_rain_prob, confidence, weights_json, stage, generated_at) VALUES ('amagasaki', '2026-12-30', 0, '{\"tmax\":1}', 12.0, 5.0, 10.0, 'high', '{}', 'v1', '2026-12-30T21:35:00+09:00')"
+                )
+                conn.execute(
+                    "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax) VALUES ('amagasaki', '2026-12-30', 0, 'ai_blend', 0.0)"
+                )
+                conn.execute(
+                    "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax) VALUES ('amagasaki', '2026-12-30', 0, 'jma_seamless', 0.0)"
+                )
+                conn.execute(
+                    "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax) VALUES ('amagasaki', '2026-12-30', 1, 'jma_seamless', 0.5)"
+                )
+                # 隔離前でも _load_dataset(lead=0) は 21:35 レコードを除外する
+                ds0 = _load_dataset(conn, "amagasaki", 0)
+                ds1 = _load_dataset(conn, "amagasaki", 1)
+            self.assertEqual(len(ds0), 0, "Invalid 21:35 lead=0 live snapshot must be filtered from training")
+            self.assertEqual(len(ds1), 1, "Valid 18:30 lead=1 live snapshot must remain in training")
+
+            res = sanitize_invalid_live_records(db_path=db_path)
+            self.assertEqual(res["quarantined_scores"], 2)
+            self.assertEqual(res["quarantined_snapshots"], 1)
+            self.assertEqual(res["quarantined_predictions"], 1)
+            self.assertEqual(res["after"]["daily_scores"], 1)
+            self.assertEqual(res["after"]["live_snapshots"], 1)
+
+    def test_re_a1_live_sample_days_matches_live_ranking_lead(self):
+        """再監査A1: 当日6日＋翌日1日のとき liveSampleDays が 7 にならず 1（翌日と同条件）になること"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_re_a1.db")
+            init_db(db_path)
+            today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
+            with get_conn(db_path) as conn:
+                for i in range(1, 7):
+                    d = (today - datetime.timedelta(days=i)).isoformat()
+                    conn.execute(
+                        "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax) VALUES ('amagasaki', ?, 0, 'ai_blend', 0.5)",
+                        (d,),
+                    )
+                d1 = (today - datetime.timedelta(days=1)).isoformat()
+                conn.execute(
+                    "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax) VALUES ('amagasaki', ?, 1, 'ai_blend', 0.8)",
+                    (d1,),
+                )
+            empty_om = {"daily": {"time": [today.isoformat()]}, "hourly": {"time": []}}
+            with patch("forecaster._fetch_open_meteo_ensemble", return_value=empty_om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+            sb = res["scoreboard"]
+            self.assertEqual(sb["leadDays"], 1)
+            self.assertEqual(sb["liveSampleDays"], 1)
+            self.assertEqual(sb["rankingMode"], "backtest")
+
+    def test_re_a3_other_7_sources_immutable_on_retry(self):
+        """再監査A3: AI以外の国内3社・世界4モデルも正式保存済みなら再試行で上書きされず欠損分のみ補完"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_re_a3.db")
+            init_db(db_path)
+            target = datetime.date(2026, 12, 31)
+            t_str = target.isoformat()
+            with get_conn(db_path) as conn:
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_prob, is_bootstrap) VALUES ('amagasaki', ?, 0, 'weathernews', '2026-12-31T06:30:00+09:00', 10.0, 4.0, 20.0, 0)",
+                    (t_str,),
+                )
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 0, 'jma_seamless', '2026-12-31T06:30:00+09:00', 11.0, 5.0, 0.0, 0)",
+                    (t_str,),
+                )
+
+            def fake_get(url, timeout=25):
+                if "/api/weather" in url:
+                    return {
+                        "sources": {
+                            "weathernews": {"ok": True, "days": [{"date": t_str, "high": 99.0, "low": 99.0, "precip": [90]}]},
+                            "yahoo": {"ok": True, "days": [{"date": t_str, "high": 12.0, "low": 5.0, "precip": [10]}]},
+                            "tenki": {"ok": True, "days": [{"date": t_str, "high": 13.0, "low": 6.0, "precip": [20]}]},
+                        }
+                    }
+                return {
+                    "daily": {
+                        "time": [t_str],
+                        "temperature_2m_max_jma_seamless": [99.0],
+                        "temperature_2m_min_jma_seamless": [99.0],
+                        "precipitation_sum_jma_seamless": [50.0],
+                        "temperature_2m_max_ecmwf_ifs025": [11.5],
+                        "temperature_2m_min_ecmwf_ifs025": [4.5],
+                        "precipitation_sum_ecmwf_ifs025": [0.0],
+                    }
+                }
+
+            with patch("collector.CITIES", [CITIES[0]]), \
+                 patch("collector._get_json", side_effect=fake_get), \
+                 patch("collector.time.sleep"):
+                res = collect_snapshots(lead_days=0, target_date=target, db_path=db_path)
+
+            self.assertEqual(res["preserved_domestic"], 1)
+            self.assertEqual(res["saved_domestic"], 2)
+            self.assertEqual(res["preserved_global"], 1)
+            with get_conn(db_path) as conn:
+                wn = conn.execute("SELECT tmax FROM forecast_snapshots WHERE city_id='amagasaki' AND target_date=? AND source_id='weathernews'", (t_str,)).fetchone()[0]
+                jma = conn.execute("SELECT tmax FROM forecast_snapshots WHERE city_id='amagasaki' AND target_date=? AND source_id='jma_seamless'", (t_str,)).fetchone()[0]
+                yh = conn.execute("SELECT tmax FROM forecast_snapshots WHERE city_id='amagasaki' AND target_date=? AND source_id='yahoo'", (t_str,)).fetchone()[0]
+            self.assertEqual(wn, 10.0, "Sealed weathernews forecast must NOT be overwritten")
+            self.assertEqual(jma, 11.0, "Sealed jma_seamless forecast must NOT be overwritten")
+            self.assertEqual(yh, 12.0, "Missing yahoo forecast should be filled on retry")
 
 
 if __name__ == "__main__":

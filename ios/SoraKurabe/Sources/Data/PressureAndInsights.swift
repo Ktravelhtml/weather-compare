@@ -148,7 +148,7 @@ public enum ConsensusAnalyzer {
         var highs: [Int] = []
         var lows: [Int] = []
 
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             if let d = ov.results[s]?.value?.days.first {
                 if let c = WeatherClassifier.classify(d.weather) {
                     primaryKinds.append((s, c.main))
@@ -177,7 +177,7 @@ public enum ConsensusAnalyzer {
 
         // 1時間予報の降水有無のズレ (最大 15点減点)
         if let hr = hourly {
-            let rainCounts = WeatherSource.allCases.compactMap { s -> Bool? in
+            let rainCounts = WeatherSource.activeCases.compactMap { s -> Bool? in
                 guard let pts = hr.results[s]?.value?.points, !pts.isEmpty else { return nil }
                 return pts.prefix(12).contains { ($0.rainMm ?? 0) >= 0.5 || ($0.pop ?? 0) >= 50 }
             }

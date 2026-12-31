@@ -35,7 +35,7 @@ public struct UmbrellaCard: View {
                 Divider().opacity(0.4)
 
                 VStack(spacing: 8) {
-                    ForEach(WeatherSource.allCases) { s in
+                    ForEach(WeatherSource.activeCases) { s in
                         if let v = verdicts[s] {
                             HStack(spacing: 8) {
                                 SourceDot(source: s, size: 8)
@@ -63,7 +63,7 @@ public struct UmbrellaCard: View {
     private func computeVerdicts() -> [WeatherSource: UmbrellaVerdict] {
         let now = JST.now()
         var verdicts: [WeatherSource: UmbrellaVerdict] = [:]
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             if let pts = results[s]?.value?.points,
                let v = UmbrellaLogic.judge(points: pts, now: now) {
                 verdicts[s] = v
@@ -160,7 +160,7 @@ public struct LaundryCard: View {
             if !dryResults.isEmpty {
                 Divider().opacity(0.4)
                 VStack(spacing: 7) {
-                    ForEach(WeatherSource.allCases) { s in
+                    ForEach(WeatherSource.activeCases) { s in
                         if let res = dryResults[s] {
                             HStack(spacing: 8) {
                                 SourceDot(source: s, size: 8)

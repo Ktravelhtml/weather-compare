@@ -185,7 +185,7 @@ public final class WeatherViewModel {
         guard let b = overview.data else { return nil }
         if let wn = b.results[.weathernews]?.value?.current?.weather { return wn }
         if let tk = b.results[.tenki]?.value?.current?.weather { return tk }
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             if let d = b.results[s]?.value?.days.first?.weather, !d.isEmpty { return d }
         }
         return nil
@@ -216,7 +216,7 @@ public final class WeatherViewModel {
         let cur = ov?.results[.tenki]?.value?.current?.temp != nil
             ? ov?.results[.tenki]?.value?.current
             : ov?.results[.weathernews]?.value?.current
-        let todays = WeatherSource.allCases.compactMap { ov?.results[$0]?.value?.days.first }
+        let todays = WeatherSource.activeCases.compactMap { ov?.results[$0]?.value?.days.first }
         let avgHigh = todays.compactMap(\.high).isEmpty ? nil : todays.compactMap(\.high).reduce(0, +) / todays.compactMap(\.high).count
         let avgLow = todays.compactMap(\.low).isEmpty ? nil : todays.compactMap(\.low).reduce(0, +) / todays.compactMap(\.low).count
         let windMs = cur?.wind
@@ -257,7 +257,7 @@ public final class WeatherViewModel {
     public func buildAIContext() -> String {
         var lines: [String] = ["地点: \(city.name)"]
         if let ov = overview.data {
-            for s in WeatherSource.allCases {
+            for s in WeatherSource.activeCases {
                 if let val = ov.results[s]?.value {
                     if let cur = val.current, let t = cur.temp {
                         lines.append("\(s.shortLabel)現在: \(cur.weather ?? "") \(formatTemp1(t))℃ 湿度\(cur.humidity.map { "\(Int($0))%" } ?? "不明")")
@@ -545,7 +545,7 @@ public final class WeatherViewModel {
     public func shareText() -> String {
         var lines: [String] = ["\(city.name)の天気（ソラクラベ）"]
         if let ov = overview.data {
-            for s in WeatherSource.allCases {
+            for s in WeatherSource.activeCases {
                 if let data = ov.results[s]?.value, let today = data.days.first {
                     let hi = today.high.map { "\($0)°" } ?? "—"
                     let lo = today.low.map { "\($0)°" } ?? "—"

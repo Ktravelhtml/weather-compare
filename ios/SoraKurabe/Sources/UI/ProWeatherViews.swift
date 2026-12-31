@@ -368,7 +368,7 @@ public struct HourlyComparisonChartCardView: View {
         let startCutoff = now.addingTimeInterval(-3600)
         let endCutoff = now.addingTimeInterval(24 * 3600)
         var out: [SeriesPoint] = []
-        for s in WeatherSource.allCases {
+        for s in WeatherSource.activeCases {
             guard let pts = bundle.results[s]?.value?.points else { continue }
             for p in pts {
                 guard let t = p.temp else { continue }
@@ -413,7 +413,7 @@ public struct HourlyComparisonChartCardView: View {
 
                 if let sel = selectedHour {
                     HStack(spacing: 8) {
-                        ForEach(WeatherSource.allCases) { s in
+                        ForEach(WeatherSource.activeCases) { s in
                             if let t = nearestTemp(source: s, to: sel) {
                                 HStack(spacing: 3) {
                                     SourceDot(source: s, size: 7)

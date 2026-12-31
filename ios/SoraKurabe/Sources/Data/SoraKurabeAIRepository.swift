@@ -118,9 +118,6 @@ public actor SoraKurabeAIRepository {
                 throw NSError(domain: "SoraKurabeAI", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "AI HTTP \(http.statusCode)"])
             }
             let payload = try Self.parse(data: data)
-            if !payload.enabled {
-                throw NSError(domain: "SoraKurabeAI", code: 403, userInfo: [NSLocalizedDescriptionKey: "独自AI予報は無効化されています"])
-            }
             return payload
         }
         inFlight[key] = task

@@ -214,7 +214,7 @@ private struct NowHeroCard: View {
             ? ov?.results[.tenki]?.value?.current
             : (ov?.results[.weathernews]?.value?.current ?? ov?.results[.ai]?.value?.current)
         let weatherText = vm.primaryWeatherText
-        let todays = WeatherSource.allCases.compactMap { ov?.results[$0]?.value?.days.first }
+        let todays = WeatherSource.activeCases.compactMap { ov?.results[$0]?.value?.days.first }
         let highs = todays.compactMap(\.high)
         let lows = todays.compactMap(\.low)
 
@@ -271,7 +271,7 @@ private struct NowHeroCard: View {
             if !todays.isEmpty {
                 Divider().opacity(0.35)
                 HStack(spacing: 6) {
-                    ForEach(WeatherSource.allCases) { s in
+                    ForEach(WeatherSource.activeCases) { s in
                         if let d = ov?.results[s]?.value?.days.first {
                             Button {
                                 if s == .ai && vm.aiMeta != nil {

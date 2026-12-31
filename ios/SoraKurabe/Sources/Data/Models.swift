@@ -163,12 +163,31 @@ public struct SimpleDateTime: Hashable, Comparable, Codable, Sendable {
 
 // MARK: - Sources & Cities
 
+/// 個人利用版／一般公開版の独自AI予報切替設定（Android BuildConfig.PRIVATE_AI_FORECAST_ENABLED と統一）
+public enum SoraKurabeAIConfig {
+    public static var isPrivateAIEnabled: Bool {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "PrivateAIForecastEnabled") as? String {
+            let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return v != "false" && v != "0" && v != "no"
+        }
+        if let b = Bundle.main.object(forInfoDictionaryKey: "PrivateAIForecastEnabled") as? Bool {
+            return b
+        }
+        return true
+    }
+}
+
 /// 比較する4ソース。並び順は固定（WN → Yahoo → tenki → ソラクラベAI）
 public enum WeatherSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case weathernews
     case yahoo
     case tenki
     case ai
+
+    /// 一般公開版（PrivateAIForecastEnabled=false）では独自AIを完全に除外した3社構成を返す
+    public static var activeCases: [WeatherSource] {
+        SoraKurabeAIConfig.isPrivateAIEnabled ? [.weathernews, .yahoo, .tenki, .ai] : [.weathernews, .yahoo, .tenki]
+    }
 
     public var id: String { rawValue }
 

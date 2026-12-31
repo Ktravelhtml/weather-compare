@@ -42,12 +42,16 @@ public enum WeatherRepository {
         parse: @escaping @Sendable (WeatherSource, String, SimpleDate) throws -> T
     ) async -> WeatherBundle<T> {
         let today = JST.today()
-        return await withTaskGroup(of: (WeatherSource, PageCache.Page?, SourceResult<T>).self) { group in
-            for source in WeatherSource.allCases {
+        return await withTaskGroup(of: (WeatherSource, PageCache.Page?, SourceResult<T>?).self) { group in
+            for source in WeatherSource.activeCases {
                 group.addTask {
                     do {
                         if source == .ai {
                             let payload = try await SoraKurabeAIRepository.shared.load(city: city)
+                            if !payload.enabled {
+                                // サーバー側で一般公開モード（enabled=false）の場合は取得失敗扱いせず静かに除外
+                                return (source, nil, nil)
+                            }
                             let meta = PageCache.Page(html: "", fetchedAt: payload.fetchedAt, cached: payload.cached)
                             return (source, meta, .ok(aiExtract(payload)))
                         }
@@ -63,7 +67,7 @@ public enum WeatherRepository {
             var results: [WeatherSource: SourceResult<T>] = [:]
             var pages: [PageCache.Page] = []
             for await (source, page, result) in group {
-                results[source] = result
+                if let result { results[source] = result }
                 if let page { pages.append(page) }
             }
 
