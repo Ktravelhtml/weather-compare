@@ -84,7 +84,9 @@ public actor PageCache {
     private var inFlight: [String: Task<Page, Error>] = [:]
 
     public func get(url: String, mobile: Bool = false) async throws -> Page {
-        let key = mobile ? "sp|\(url)" : url
+        let day = JST.today()
+        let dayKey = "\(day.year)-\(day.month)-\(day.day)"
+        let key = mobile ? "\(dayKey)|sp|\(url)" : "\(dayKey)|\(url)"
         if let existing = pages[key], Date().timeIntervalSince(existing.fetchedAt) < Self.ttl {
             return Page(html: existing.html, fetchedAt: existing.fetchedAt, cached: true)
         }

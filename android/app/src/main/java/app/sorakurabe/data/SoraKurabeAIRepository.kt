@@ -72,7 +72,7 @@ object SoraKurabeAIRepository {
     fun cachedFor(city: City): AiFullPayload? = cache[cacheKey(city)]
 
     private fun cacheKey(city: City): String =
-        String.format(Locale.US, "%.2f,%.2f", city.lat, city.lon)
+        String.format(Locale.US, "%s|%.2f,%.2f", LocalDate.now(JST).toString(), city.lat, city.lon)
 
     suspend fun load(city: City, force: Boolean = false): AiFullPayload {
         val key = cacheKey(city)

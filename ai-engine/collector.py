@@ -43,15 +43,29 @@ def _max_precip_prob(probs) -> float | None:
 
 
 def _pick_day_entry(days: list, target_date: datetime.date, lead_days: int):
+    """重要度S1: 日付フィールドがある場合は厳密に日付一致する予報のみ採用し、
+    日付変更時のキャッシュ残存データ（例: 1/1の予報を1/2に流用）を絶対に採用しない。
+    """
+    if not days:
+        return None
+    target_iso = target_date.isoformat()
     target_md = f"{target_date.month}/{target_date.day}"
+    target_md_pad = f"{target_date.month:02d}/{target_date.day:02d}"
+    has_any_date = any(bool(d.get("date")) for d in days if isinstance(d, dict))
     for d in days:
-        if d.get("date") == target_md:
+        if not isinstance(d, dict):
+            continue
+        raw_d = str(d.get("date") or "").strip()
+        if raw_d in (target_iso, target_md, target_md_pad):
             return d
+    if has_any_date:
+        # 日付フィールドが存在するのに一致する日が無い → 別日の予報を絶対に流用しない
+        return None
     label = "今日" if lead_days == 0 else "明日"
     for d in days:
-        if d.get("label") == label:
+        if isinstance(d, dict) and d.get("label") == label:
             return d
-    return days[lead_days] if lead_days < len(days) else None
+    return None
 
 
 def _get_json_with_retry(url: str, timeout: int = 35, retries: int = 3, backoff: float = 2.0) -> dict:
@@ -93,12 +107,16 @@ def collect_snapshots(lead_days: int, target_date: datetime.date | None = None, 
             existing_live = {
                 r["source_id"]
                 for r in conn.execute(
-                    "SELECT source_id FROM forecast_snapshots WHERE city_id = ? AND target_date = ? AND lead_days = ? AND is_bootstrap = 0",
+                    """
+                    SELECT source_id FROM forecast_snapshots
+                    WHERE city_id = ? AND target_date = ? AND lead_days = ? AND is_bootstrap = 0
+                      AND (tmax IS NOT NULL OR tmin IS NOT NULL OR precip_prob IS NOT NULL OR precip_mm IS NOT NULL)
+                    """,
                     (cid, target_str, lead_days),
                 ).fetchall()
             }
 
-            # 1) 国内3サイト（未保存分のみ取得・保存し、既存封印値は上書きしない）
+            # 1) 国内3サイト（未保存・無効分のみ取得・保存し、有効な既存封印値は上書きしない）
             missing_dom = [s for s in ("weathernews", "yahoo", "tenki") if s not in existing_live]
             preserved_domestic += 3 - len(missing_dom)
             if missing_dom:
@@ -117,6 +135,9 @@ def collect_snapshots(lead_days: int, target_date: datetime.date | None = None, 
                         tmin = _safe_float(day.get("low"))
                         pprob = _max_precip_prob(day.get("precip"))
                         wcode = day.get("weather") or None
+                        # 重要度S2: high/low/precip がすべて null の空データは正式保存しない
+                        if tmax is None and tmin is None and pprob is None:
+                            continue
                         conn.execute(
                             """
                             INSERT INTO forecast_snapshots
@@ -130,6 +151,8 @@ def collect_snapshots(lead_days: int, target_date: datetime.date | None = None, 
                                 weather_code=excluded.weather_code,
                                 is_bootstrap=0
                             WHERE forecast_snapshots.is_bootstrap = 1
+                               OR (forecast_snapshots.tmax IS NULL AND forecast_snapshots.tmin IS NULL
+                                   AND forecast_snapshots.precip_prob IS NULL AND forecast_snapshots.precip_mm IS NULL)
                             """,
                             (cid, target_str, lead_days, src_id, issued_at, tmax, tmin, pprob, wcode),
                         )
@@ -438,6 +461,10 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
                     hit = 1 if pred_bin == int(y_rain) else 0
                     brier = round((p - float(y_rain)) ** 2, 4)
 
+                # 重要度S2: 全指標が null の無意味な採点行は作らない
+                if ae_max is None and ae_min is None and hit is None and brier is None:
+                    continue
+
                 tbl = "backtest_scores" if s["is_bootstrap"] else "daily_scores"
                 conn.execute(
                     f"""
@@ -474,6 +501,8 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
                 if p is not None and y_rain is not None:
                     hit = 1 if (1 if p >= 0.5 else 0) == int(y_rain) else 0
                     brier = round((p - float(y_rain)) ** 2, 4)
+                if ae_max is None and ae_min is None and hit is None and brier is None:
+                    continue
                 conn.execute(
                     """
                     INSERT INTO daily_scores
@@ -790,11 +819,13 @@ def bootstrap_history(
                         for day_str in sorted(set(by_day_t) | set(by_day_p)):
                             ts_list = by_day_t.get(day_str) or []
                             ps_list = by_day_p.get(day_str) or []
-                            if not ts_list:
+                            # 重要度A(過去データ品質): 1時間分だけで日最高・最低・日降水量を確定させない
+                            # 気温は24時間中18時間(75%)以上、降水量は24時間揃った日のみ有効とする
+                            tmax = round(max(ts_list), 1) if len(ts_list) >= 18 else None
+                            tmin = round(min(ts_list), 1) if len(ts_list) >= 18 else None
+                            pmm = round(sum(ps_list), 1) if len(ps_list) >= 24 else None
+                            if tmax is None and tmin is None and pmm is None:
                                 continue
-                            tmax = round(max(ts_list), 1)
-                            tmin = round(min(ts_list), 1)
-                            pmm = round(sum(ps_list), 1) if ps_list else None
                             # is_bootstrap=1 の旧データのみ安全に更新（実運用 is_bootstrap=0 は絶対に上書きしない）
                             conn.execute(
                                 """
@@ -820,7 +851,7 @@ def bootstrap_history(
             obs_d = today - datetime.timedelta(days=d_ago)
             collect_amedas_for_date(obs_d, db_path=db_path)
 
-    # 4) 都市別・モデル別・lead別の欠損率レポートを算出
+    # 4) 都市別・モデル別・lead別の項目別有効データ率＆欠損率レポートを算出
     missing_report = {}
     with get_conn(db_path) as conn:
         for city in target_cities:
@@ -828,12 +859,26 @@ def bootstrap_history(
             c_rep = {}
             for model in GLOBAL_MODELS:
                 for ld in (0, 1):
-                    cnt = conn.execute(
-                        "SELECT COUNT(*) FROM forecast_snapshots WHERE city_id=? AND source_id=? AND lead_days=? AND target_date BETWEEN ? AND ?",
+                    row = conn.execute(
+                        """
+                        SELECT COUNT(*) AS n_rows,
+                               COUNT(tmax) AS n_tmax,
+                               COUNT(tmin) AS n_tmin,
+                               COUNT(precip_mm) AS n_precip
+                        FROM forecast_snapshots
+                        WHERE city_id=? AND source_id=? AND lead_days=? AND target_date BETWEEN ? AND ?
+                        """,
                         (cid, model, ld, start_date.isoformat(), end_date.isoformat()),
-                    ).fetchone()[0]
-                    miss_rate = round(max(0.0, 1.0 - (cnt / max(1, days))) * 100.0, 1)
-                    c_rep[f"{model}_lead{ld}"] = {"rows": cnt, "missingPct": miss_rate}
+                    ).fetchone()
+                    denom = max(1, days)
+                    cnt = int(row["n_rows"])
+                    c_rep[f"{model}_lead{ld}"] = {
+                        "rows": cnt,
+                        "missingPct": round(max(0.0, 1.0 - (cnt / denom)) * 100.0, 1),
+                        "tmaxValidPct": round(min(1.0, int(row["n_tmax"]) / denom) * 100.0, 1),
+                        "tminValidPct": round(min(1.0, int(row["n_tmin"]) / denom) * 100.0, 1),
+                        "precipValidPct": round(min(1.0, int(row["n_precip"]) / denom) * 100.0, 1),
+                    }
             missing_report[cid] = c_rep
 
     return {

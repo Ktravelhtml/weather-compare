@@ -67,7 +67,8 @@ public actor SoraKurabeAIRepository {
     }()
 
     private func cacheKey(city: City) -> String {
-        String(format: "%.2f,%.2f", city.lat, city.lon)
+        let day = JST.today()
+        return String(format: "%d-%02d-%02d|%.2f,%.2f", day.year, day.month, day.day, city.lat, city.lon)
     }
 
     public func cachedPayload(for city: City) -> AiFullPayload? {

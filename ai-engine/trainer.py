@@ -579,8 +579,13 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
             "skipped_retroactive": True,
         }
 
+    # 重要度A2: 保存時にも採点時と同一の _is_valid_sealed_timestamp を検証
+    # 当日午前9時以降の実行は正式封印テーブル(ai_predictions)へ書き込まず再計算履歴のみ保存する
+    is_valid_seal_window = _is_valid_sealed_timestamp(gen_at, target_str, lead_days)
+
     generated = 0
     preserved_existing = 0
+    revision_only = 0
 
     with get_conn(db_path) as conn:
         for city in CITIES:
@@ -622,25 +627,29 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
                 (cid, target_str, lead_days),
             ).fetchone()
 
-            if existing:
-                # 正式発表済みの予報は変更不可。再計算結果は別履歴テーブルのみに記録
+            if existing or not is_valid_seal_window:
+                # 正式発表済み または 午前9時締切超過: ai_predictions には書き込まず履歴テーブルのみ記録
+                note = "recalc_preserved_sealed" if existing else "late_after_deadline_revision_only"
                 conn.execute(
                     """
                     INSERT INTO ai_prediction_revisions
                     (city_id, target_date, lead_days, model_version_ids_json,
                      pred_tmax, pred_tmax_err, pred_tmin, pred_tmin_err,
                      pred_rain_prob, confidence, weights_json, stage, generated_at, note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recalc_preserved_sealed')
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         cid, target_str, lead_days, json.dumps(pred_res["version_ids"]),
                         pred_res["tmax"], pred_res["tmax_err"],
                         pred_res["tmin"], pred_res["tmin_err"],
                         pred_res["rain_prob"], pred_res["confidence"],
-                        json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at,
+                        json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at, note,
                     ),
                 )
-                preserved_existing += 1
+                if existing:
+                    preserved_existing += 1
+                else:
+                    revision_only += 1
             else:
                 conn.execute(
                     """
@@ -665,4 +674,6 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
         "lead_days": lead_days,
         "generated": generated,
         "preserved_existing": preserved_existing,
+        "revision_only": revision_only,
+        "late_after_deadline": not is_valid_seal_window,
     }

@@ -65,6 +65,20 @@ def _has_job_errors(res) -> bool:
     return False
 
 
+def _serialize_job_summary(res) -> str:
+    """重要度A(運用ログ): 1000文字で途中切断せず、常に妥当な JSON 文字列として保存する。"""
+    raw = json.dumps(res, ensure_ascii=False)
+    if len(raw) <= 32768:
+        return raw
+    compact = {
+        "truncated": True,
+        "originalLength": len(raw),
+        "keys": list(res.keys()) if isinstance(res, dict) else None,
+        "preview": raw[:2000],
+    }
+    return json.dumps(compact, ensure_ascii=False)
+
+
 def _run_job(name: str, fn):
     if not _job_lock.acquire(blocking=False):
         return {"skipped": "busy"}
@@ -76,7 +90,7 @@ def _run_job(name: str, fn):
         with get_conn(DB_PATH) as conn:
             conn.execute(
                 "INSERT INTO job_runs (job_name, started_at, finished_at, status, summary) VALUES (?, ?, ?, ?, ?)",
-                (name, started, finished, status, json.dumps(res, ensure_ascii=False)[:1000]),
+                (name, started, finished, status, _serialize_job_summary(res)),
             )
         print(f"[job:{name}] {status} {res}", flush=True)
         return res
@@ -85,7 +99,7 @@ def _run_job(name: str, fn):
         with get_conn(DB_PATH) as conn:
             conn.execute(
                 "INSERT INTO job_runs (job_name, started_at, finished_at, status, summary) VALUES (?, ?, ?, 'error', ?)",
-                (name, started, finished, str(e)[:1000]),
+                (name, started, finished, _serialize_job_summary({"error": str(e)})),
             )
         print(f"[job:{name}] ERROR {e}", flush=True)
         return {"error": str(e)}

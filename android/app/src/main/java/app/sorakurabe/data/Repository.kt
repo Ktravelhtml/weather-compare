@@ -33,7 +33,8 @@ object PageCache {
     private val locks = ConcurrentHashMap<String, Mutex>()
 
     suspend fun get(url: String, mobile: Boolean = false): Page {
-        val key = if (mobile) "sp|$url" else url
+        val dayKey = LocalDate.now(JST).toString()
+        val key = if (mobile) "$dayKey|sp|$url" else "$dayKey|$url"
         return locks.getOrPut(key) { Mutex() }.withLock {
             pages[key]?.let { if (System.currentTimeMillis() - it.fetchedAt < TTL_MS) return@withLock it.copy(cached = true) }
             val html = download(url, mobile)

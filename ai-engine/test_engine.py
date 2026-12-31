@@ -1,4 +1,5 @@
 import datetime
+import json
 import os
 import tempfile
 import unittest
@@ -7,11 +8,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-from app import _has_job_errors, _query_score_table
+from app import _has_job_errors, _query_score_table, _serialize_job_summary
 from collector import (
     _fetch_amedas_day,
     _get_json_with_retry,
     _is_valid_sealed_timestamp,
+    _pick_day_entry,
     bootstrap_history,
     collect_snapshots,
     sanitize_invalid_live_records,
@@ -22,6 +24,8 @@ from db import get_conn, init_db
 from forecaster import (
     _calibrate_6h_blocks_to_daily,
     _calibrate_hourly_pop_to_daily,
+    _dom_cache,
+    _fetch_domestic_smap,
     _summarize_day_weather_from_hourly,
     _wmo_to_ja_hourly,
     build_ai_full,
@@ -314,11 +318,11 @@ class TestAstraAuditFixes(unittest.TestCase):
 
             fake_prev = {
                 "hourly": {
-                    "time": [f"{y_d}T12:00"],
-                    "temperature_2m_jma_seamless": [22.0],
-                    "precipitation_jma_seamless": [0.0],
-                    "temperature_2m_previous_day1_jma_seamless": [99.0],
-                    "precipitation_previous_day1_jma_seamless": [0.0],
+                    "time": [f"{y_d}T{h:02d}:00" for h in range(24)],
+                    "temperature_2m_jma_seamless": [22.0] * 24,
+                    "precipitation_jma_seamless": [0.0] * 24,
+                    "temperature_2m_previous_day1_jma_seamless": [99.0] * 24,
+                    "precipitation_previous_day1_jma_seamless": [0.0] * 24,
                 }
             }
             with patch("collector._fetch_jma_daily_s1_month", return_value=[]), \
@@ -527,6 +531,213 @@ class TestAstraAuditFixes(unittest.TestCase):
             self.assertEqual(wn, 10.0, "Sealed weathernews forecast must NOT be overwritten")
             self.assertEqual(jma, 11.0, "Sealed jma_seamless forecast must NOT be overwritten")
             self.assertEqual(yh, 12.0, "Missing yahoo forecast should be filled on retry")
+
+    # --- 第3回再監査回帰テスト（S1〜S3, A1〜A4） ---
+
+    def test_r3_s1_midnight_rollover_cache_and_pick_day_entry(self):
+        """第3回S1: 年越し(12/31->1/1)で1/1の予報を1/2に流用せず、日付変更でキャッシュ無効化されること"""
+        days_dec31 = [
+            {"label": "今日", "date": "12/31", "high": 5, "low": 1},
+            {"label": "明日", "date": "1/1", "high": 10, "low": 2},
+        ]
+        # 1/1 は一致するが、1/2 は存在しないので None を返す（「明日」ラベルで 1/1 を流用しない！）
+        self.assertEqual(_pick_day_entry(days_dec31, datetime.date(2027, 1, 1), 0)["high"], 10)
+        self.assertIsNone(_pick_day_entry(days_dec31, datetime.date(2027, 1, 2), 1))
+
+        # _dom_cache は (city_id, today) で分離されるため 12/31 のキャッシュが 1/1 でヒットしない
+        _dom_cache.clear()
+        _dom_cache[("amagasaki", "2026-12-31")] = (
+            1e18,
+            {"sources": {"weathernews": {"ok": True, "days": days_dec31}}},
+        )
+        # 1/1 呼び出し時はキャッシュミスして新規取得を試みる（モックで1/1と1/2を返す）
+        days_jan1 = [
+            {"label": "今日", "date": "1/1", "high": 10, "low": 2},
+            {"label": "明日", "date": "1/2", "high": 8, "low": 1},
+        ]
+
+        class _Resp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return json.dumps({"sources": {"weathernews": {"ok": True, "days": days_jan1}}}).encode("utf-8")
+
+        with patch("forecaster.urllib.request.urlopen", return_value=_Resp()):
+            smap = _fetch_domestic_smap("amagasaki", datetime.date(2027, 1, 1))
+        self.assertEqual(smap["2027-01-01"]["weathernews"]["tmax"], 10.0)
+        self.assertEqual(smap["2027-01-02"]["weathernews"]["tmax"], 8.0)
+
+    def test_r3_s2_empty_domestic_not_sealed_and_no_all_null_scores(self):
+        """第3回S2: ok=Trueでも全指標nullの空予報は保存せず、再試行で修復可能。全指標null採点行も作らない"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r3_s2.db")
+            init_db(db_path)
+            target = datetime.date(2026, 12, 31)
+            t_str = target.isoformat()
+
+            empty_dom = {
+                "sources": {
+                    s: {"ok": True, "days": [{"date": "12/31", "high": None, "low": None, "precip": []}]}
+                    for s in ("weathernews", "yahoo", "tenki")
+                }
+            }
+            valid_dom = {
+                "sources": {
+                    s: {"ok": True, "days": [{"date": "12/31", "high": 11.0, "low": 4.0, "precip": [20]}]}
+                    for s in ("weathernews", "yahoo", "tenki")
+                }
+            }
+            empty_om = {"daily": {"time": [t_str]}}
+
+            with patch("collector.CITIES", [CITIES[0]]), \
+                 patch("collector._get_json", side_effect=lambda url, timeout=25: empty_dom if "/api/weather" in url else empty_om), \
+                 patch("collector.time.sleep"):
+                r1 = collect_snapshots(lead_days=0, target_date=target, db_path=db_path)
+            self.assertEqual(r1["saved_domestic"], 0, "Empty domestic rows must NOT be saved")
+
+            # 正常データで再試行すると 3社すべて保存できる
+            with patch("collector.CITIES", [CITIES[0]]), \
+                 patch("collector._get_json", side_effect=lambda url, timeout=25: valid_dom if "/api/weather" in url else empty_om), \
+                 patch("collector.time.sleep"):
+                r2 = collect_snapshots(lead_days=0, target_date=target, db_path=db_path)
+            self.assertEqual(r2["saved_domestic"], 3)
+
+            # 全指標 null のスナップショットが直接入っても score_date は採点行を作らない
+            with get_conn(db_path) as conn:
+                conn.execute(
+                    "INSERT INTO amedas_observations (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum, obs_rain_1mm, source_kind, fetched_at) VALUES ('amagasaki', '2026-12-29', '62051', 12.0, 5.0, 0.0, 0, 'amedas_point', '2026-12-30T00:30:00+09:00')"
+                )
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_prob, precip_mm, is_bootstrap) VALUES ('amagasaki', '2026-12-29', 0, 'weathernews', '2026-12-29T06:30:00+09:00', NULL, NULL, NULL, NULL, 0)"
+                )
+            sc = score_date(datetime.date(2026, 12, 29), db_path=db_path)
+            self.assertEqual(sc["scored"], 0)
+
+    def test_r3_s3_future_hour_not_used_as_current_and_fixed_48h(self):
+        """第3回S3: 10時・11時欠損で12時=25℃のとき、現在10時の気温に25℃を流用せず48時間枠を固定する"""
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 10, 15, tzinfo=jst)
+        om_missing_10_11 = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [12.0],
+                "temperature_2m_min_jma_seamless": [5.0],
+                "precipitation_sum_jma_seamless": [0.0],
+                "precipitation_probability_max_jma_seamless": [0.0],
+                "weather_code_jma_seamless": [1],
+            },
+            "hourly": {
+                "time": ["2026-12-31T10:00", "2026-12-31T11:00", "2026-12-31T12:00"],
+                "temperature_2m_jma_seamless": [None, None, 25.0],
+                "precipitation_jma_seamless": [None, None, 0.0],
+                "precipitation_probability_jma_seamless": [None, None, 0.0],
+                "weather_code_jma_seamless": [None, None, 1],
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r3_s3.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om_missing_10_11), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+
+        self.assertIsNone(res["overview"]["current"], "Future 12:00 temp must NOT be used for 10:00 current")
+        pts = res["hourly"]["points"]
+        self.assertEqual(len(pts), 48)
+        self.assertEqual(pts[0]["time"], "2026-12-31T10:00")
+        self.assertIsNone(pts[0]["temp"])
+        self.assertEqual(pts[1]["time"], "2026-12-31T11:00")
+        self.assertIsNone(pts[1]["temp"])
+        self.assertEqual(pts[2]["time"], "2026-12-31T12:00")
+        self.assertEqual(pts[2]["temp"], 25.0)
+
+    def test_r3_a1_daily_80_all_zero_hourly_returns_unknown_blocks(self):
+        """第3回A1: 日別80%なのに全時間帯0%のときは時間帯不明(None)を返し、朝の雨の未来再配分禁止も維持"""
+        self.assertEqual(
+            _calibrate_6h_blocks_to_daily([[0.0], [0.0], [0.0], [0.0]], daily_pop=80, is_today=False, cur_block=0),
+            [None, None, None, None],
+        )
+        # 朝の雨(S3)は引き続き [None, 0, 0, 0]
+        self.assertEqual(
+            _calibrate_6h_blocks_to_daily([[100.0], [0.0], [0.0], [0.0]], daily_pop=100, is_today=True, cur_block=1),
+            [None, 0, 0, 0],
+        )
+
+    def test_r3_a2_generate_predictions_after_0900_revision_only(self):
+        """第3回A2: 当日09:00 JST以降の generate_predictions(lead=0) は正式保存せず履歴のみ記録"""
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 10, 0, tzinfo=jst)
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r3_a2.db")
+            init_db(db_path)
+            with get_conn(db_path) as conn:
+                for gm in GLOBAL_MODELS:
+                    conn.execute(
+                        "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', '2026-12-31', 0, ?, '2026-12-31T06:30:00+09:00', 10.0, 4.0, 0.0, 0)",
+                        (gm,),
+                    )
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("trainer.datetime.datetime", _FakeDT), \
+                 patch("trainer.predict_day_from_smap", return_value={
+                     "tmax": 10.2, "tmin": 4.1, "rain_prob": 15.0,
+                     "tmax_err": 0.9, "tmin_err": 1.0, "confidence": "high",
+                     "weights": {"jma_seamless": 0.25}, "version_ids": {"tmax": 1}, "stage": "v1",
+                 }):
+                res = generate_predictions(lead_days=0, target_date=datetime.date(2026, 12, 31), db_path=db_path)
+            self.assertEqual(res["generated"], 0)
+            self.assertTrue(res["late_after_deadline"])
+            self.assertEqual(res["revision_only"], 1)
+            with get_conn(db_path) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM ai_predictions").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM ai_prediction_revisions").fetchone()[0], 1)
+
+    def test_r3_a3_bootstrap_rejects_1h_only_and_reports_metric_valid_pct(self):
+        """第3回A3: 1時間分しか無い日の日別確定を拒否し、missing_report に項目別有効率を含むこと"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r3_a3.db")
+            init_db(db_path)
+            y_d = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date() - datetime.timedelta(days=2)).isoformat()
+            one_hour_only = {
+                "hourly": {
+                    "time": [f"{y_d}T12:00"],
+                    "temperature_2m_jma_seamless": [15.0],
+                    "precipitation_jma_seamless": [0.0],
+                }
+            }
+            with patch("collector._get_json_with_retry", return_value=one_hour_only), patch("collector.time.sleep"):
+                out = bootstrap_history(days=3, city_ids=["amagasaki"], chunk_days=30, skip_s1=True, db_path=db_path)
+            rep = out["missing_report"]["amagasaki"]["jma_seamless_lead0"]
+            self.assertEqual(rep["rows"], 0, "1-hour-only day must NOT be saved as daily snapshot")
+            self.assertIn("tmaxValidPct", rep)
+            self.assertIn("tminValidPct", rep)
+            self.assertIn("precipValidPct", rep)
+
+    def test_r3_a4_job_summary_valid_json_over_1000_chars(self):
+        """第3回A4: 1000文字超の運用ログでも途中切断せず常に妥当なJSONとして保存されること"""
+        med = {"cities": {f"c{i}": "x" * 100 for i in range(25)}}
+        s_med = _serialize_job_summary(med)
+        self.assertGreater(len(s_med), 1000)
+        parsed_med = json.loads(s_med)
+        self.assertEqual(len(parsed_med["cities"]), 25)
+
+        huge = {"blob": "a" * 50000}
+        s_huge = _serialize_job_summary(huge)
+        parsed_huge = json.loads(s_huge)
+        self.assertTrue(parsed_huge["truncated"])
 
 
 if __name__ == "__main__":

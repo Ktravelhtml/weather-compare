@@ -167,7 +167,9 @@ def _deg_to_dir16(deg: float | None) -> str | None:
 
 
 def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
-    key = (round(lat, 2), round(lon, 2))
+    # 重要度S1: JSTの日付をキャッシュキーに含め、午前0時の日付変更で自動無効化する
+    today_jst = datetime.datetime.now(JST).date().isoformat()
+    key = (round(lat, 2), round(lon, 2), today_jst)
     now = time.time()
     with _cache_lock:
         hit = _om_cache.get(key)
@@ -197,10 +199,13 @@ def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
 
 
 def _fetch_domestic_smap(city_id: str, today: datetime.date) -> dict[str, dict]:
-    """国内3社（weathernews / yahoo / tenki）の当日・翌日予報を weather-compare から取得。"""
+    """国内3社（weathernews / yahoo / tenki）の当日・翌日予報を weather-compare から取得。
+    ※ 重要度S1: キャッシュキーに JST日付(today)を含め、0:00 JST 日付変更時に自動無効化する。
+    """
     now = time.time()
+    cache_key = (city_id, today.isoformat())
     with _cache_lock:
-        hit = _dom_cache.get(city_id)
+        hit = _dom_cache.get(cache_key)
         if hit and now - hit[0] < _DOM_CACHE_TTL:
             payload = hit[1]
         else:
@@ -214,7 +219,7 @@ def _fetch_domestic_smap(city_id: str, today: datetime.date) -> dict[str, dict]:
             with urllib.request.urlopen(req, timeout=6) as r:
                 payload = json.loads(r.read().decode("utf-8"))
             with _cache_lock:
-                _dom_cache[city_id] = (now, payload)
+                _dom_cache[cache_key] = (now, payload)
         except Exception:
             return {}
 
@@ -323,14 +328,19 @@ def _load_active_models(conn, city_id: str) -> dict[tuple[int, str], dict]:
 
 
 def _query_ranking(conn, table: str, city_id: str, lead_days: int | None, since: str) -> list[dict]:
+    valid_clause = "(abs_err_tmax IS NOT NULL OR abs_err_tmin IS NOT NULL OR rain_hit IS NOT NULL)"
     if lead_days is None:
         rows = conn.execute(
             f"""
-            SELECT source_id, COUNT(*) as n_days,
+            SELECT source_id,
+                   COUNT(*) as n_days,
+                   COUNT(abs_err_tmax) as n_tmax,
+                   COUNT(abs_err_tmin) as n_tmin,
+                   COUNT(rain_hit) as n_rain,
                    AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
                    AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
             FROM {table}
-            WHERE city_id = ? AND target_date >= ?
+            WHERE city_id = ? AND target_date >= ? AND {valid_clause}
             GROUP BY source_id
             """,
             (city_id, since),
@@ -338,11 +348,15 @@ def _query_ranking(conn, table: str, city_id: str, lead_days: int | None, since:
     else:
         rows = conn.execute(
             f"""
-            SELECT source_id, COUNT(*) as n_days,
+            SELECT source_id,
+                   COUNT(*) as n_days,
+                   COUNT(abs_err_tmax) as n_tmax,
+                   COUNT(abs_err_tmin) as n_tmin,
+                   COUNT(rain_hit) as n_rain,
                    AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
                    AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
             FROM {table}
-            WHERE city_id = ? AND lead_days = ? AND target_date >= ?
+            WHERE city_id = ? AND lead_days = ? AND target_date >= ? AND {valid_clause}
             GROUP BY source_id
             """,
             (city_id, lead_days, since),
@@ -354,6 +368,9 @@ def _query_ranking(conn, table: str, city_id: str, lead_days: int | None, since:
             "sourceId": sid,
             "label": SOURCE_LABELS.get(sid, sid),
             "sampleDays": r["n_days"],
+            "tmaxDays": r["n_tmax"],
+            "tminDays": r["n_tmin"],
+            "rainDays": r["n_rain"],
             "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
             "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
             "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
@@ -407,8 +424,12 @@ def _calibrate_6h_blocks_to_daily(
             scaled = v * (float(daily_pop) / full_day_max)
             rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
             out.append(rounded)
+        elif daily_pop >= 30:
+            # A1: 全時間帯の元予報が0%なのに日別AI確率が高い(>=30%)場合、降る時間帯が特定できないため
+            # 矛盾する「全時間帯0%」は出さず時間帯不明(None)として返す
+            out.append(None)
         else:
-            # 全時間帯が0%なら0%のまま（架空の雨確率を捏造しない）
+            # 低確率(0〜20%)かつ全時間帯0%なら素直に0%
             out.append(0)
     return out
 
@@ -627,10 +648,11 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             today_tmax_err = pred_res["tmax_err"]
             today_tmin_err = pred_res["tmin_err"]
 
-    # 2) Hourly（10日分すべて解析して日別複合天気＆6時間確率に活用、アプリ出力は現在から48時間）
+    # 2) Hourly（10日分すべて解析して日別複合天気＆6時間確率に活用、アプリ出力は現在時刻基準の固定48時間）
     h_times = hourly_raw.get("time") or []
-    now_hour_str = now_jst.strftime("%Y-%m-%dT%H:00")
-    hourly_out = []
+    now_hour_dt = now_jst.replace(minute=0, second=0, microsecond=0)
+    now_hour_str = now_hour_dt.strftime("%Y-%m-%dT%H:00")
+    hourly_by_ts: dict[str, dict] = {}
     current_out = None
     block_pops: dict[str, list[list[float]]] = {
         today_str: [[], [], [], []],
@@ -690,7 +712,8 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             b_idx = min(3, hh // 6)
             block_pops[d_str][b_idx].append(raw_pop_clamped)
 
-        if ts == now_hour_str or (current_out is None and ts >= now_hour_str):
+        # 重要度S3: 現在時刻に完全一致するデータのみ現在値として採用（未来の気温を現在値に流用しない）
+        if ts == now_hour_str:
             current_out = {
                 "temp": cal_t,
                 "humidity": float(cal_hum) if cal_hum is not None else None,
@@ -699,23 +722,40 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "weather": wx_hourly,
             }
 
-        if ts >= now_hour_str and len(hourly_out) < 48:
-            hourly_out.append({
-                "time": ts,
-                "weather": wx_hourly,
-                "temp": cal_t,
-                "rainMm": cal_mm,
-                "pop": raw_pop_clamped,
-                "wind": cal_ws,
-                "windDir": cal_wd,
-                "humidity": cal_hum,
-            })
+        hourly_by_ts[ts] = {
+            "time": ts,
+            "weather": wx_hourly,
+            "temp": cal_t,
+            "rainMm": cal_mm,
+            "pop": raw_pop_clamped,
+            "wind": cal_ws,
+            "windDir": cal_wd,
+            "humidity": cal_hum,
+        }
 
-    # 2b) 重要度S2: 1時間ごとの降水確率を日別AI降水確率と同一スケールで較正（1h/6h/日別を完全整合）
-    for pt in hourly_out:
-        d_str = pt["time"][:10]
-        d_pop = (daily_info.get(d_str) or {}).get("rainProb")
-        pt["pop"] = _calibrate_hourly_pop_to_daily(pt["pop"], day_raw_max_pop.get(d_str), d_pop)
+    # 2b) 重要度S3 + S2: 48時間予報を現在時刻基準で固定生成（欠損時刻は null 保持）＆日別降水確率と同一スケールで較正
+    hourly_out = []
+    if hourly_by_ts:
+        for h_off in range(48):
+            slot_ts = (now_hour_dt + datetime.timedelta(hours=h_off)).strftime("%Y-%m-%dT%H:00")
+            pt = hourly_by_ts.get(slot_ts)
+            if pt is None:
+                hourly_out.append({
+                    "time": slot_ts,
+                    "weather": None,
+                    "temp": None,
+                    "rainMm": None,
+                    "pop": None,
+                    "wind": None,
+                    "windDir": None,
+                    "humidity": None,
+                })
+            else:
+                d_str = slot_ts[:10]
+                d_pop = (daily_info.get(d_str) or {}).get("rainProb")
+                pt_copy = dict(pt)
+                pt_copy["pop"] = _calibrate_hourly_pop_to_daily(pt["pop"], day_raw_max_pop.get(d_str), d_pop)
+                hourly_out.append(pt_copy)
 
     # 3) 今日明日 + 週間10日を組み立て（時間別推移から複合天気を生成＆6時間確率を日別確率に整合較正）
     cur_block = min(3, now_jst.hour // 6)
