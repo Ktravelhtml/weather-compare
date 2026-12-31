@@ -51,31 +51,62 @@ public final class LocationService: NSObject, CLLocationManagerDelegate {
 
     public static func muniCode(lat: Double, lon: Double) async throws -> String? {
         let url = String(format: "https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=%.5f&lon=%.5f", lat, lon)
-        let (data, _) = try await HTTPClient.fetchBytes(url: url)
+        let (data, _) = try await HTTPClient.fetchBytes(url: url, timeout: 6)
         let body = String(data: data, encoding: .utf8) ?? ""
         return HTMLUtil.firstGroup("\"muniCd\"\\s*:\\s*\"(\\d+)\"", in: body)
     }
 
+    /// 国土地理院(GSI)逆ジオコーダが 502/タイムアウト等で不調な場合、iOS標準の CLGeocoder で市区町村を特定するフォールバック
+    private static func fallbackCityViaAppleGeocoder(lat: Double, lon: Double, table: [String: Municipality]) async -> City? {
+        let geocoder = CLGeocoder()
+        let loc = CLLocation(latitude: lat, longitude: lon)
+        guard let placemarks = try? await geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "ja_JP")),
+              let pm = placemarks.first else {
+            return nil
+        }
+        let pref = pm.administrativeArea ?? ""
+        let candidates = [
+            pm.locality,
+            pm.subAdministrativeArea,
+            pm.subLocality
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+
+        let all = Array(table.values)
+        for cand in candidates {
+            if let hit = all.first(where: { ($0.name == cand) && (pref.isEmpty || $0.prefName == pref) }) {
+                return City(id: HERE_ID, name: hit.name, tenki: hit.tenki, yahoo: hit.yahoo, yahooCity: hit.pageCode, lat: lat, lon: lon)
+            }
+            // 政令市（例: 大阪市 + 北区）などの部分一致
+            if let hit = all.first(where: { ($0.name.hasPrefix(cand) || cand.hasPrefix($0.name)) && (pref.isEmpty || $0.prefName == pref) }) {
+                return City(id: HERE_ID, name: hit.name, tenki: hit.tenki, yahoo: hit.yahoo, yahooCity: hit.pageCode, lat: lat, lon: lon)
+            }
+        }
+        return nil
+    }
+
     public static func cityAt(lat: Double, lon: Double) async throws -> City {
-        guard let code = try await muniCode(lat: lat, lon: lon), !code.isEmpty else {
-            throw NetworkError.message("この場所の市区町村が分かりませんでした")
-        }
         let table = Municipalities.shared.load()
-        let padded = code.count < 5 ? String(repeating: "0", count: 5 - code.count) + code : code
-        let exact = table[padded]
-        guard let m = exact ?? Municipalities.resolve(table: table, code: padded) else {
-            throw NetworkError.message("この地域（\(code)）には対応していません")
+        if let code = try? await muniCode(lat: lat, lon: lon), !code.isEmpty {
+            let padded = code.count < 5 ? String(repeating: "0", count: 5 - code.count) + code : code
+            let exact = table[padded]
+            if let m = exact ?? Municipalities.resolve(table: table, code: padded) {
+                let yahooCity = exact?.pageCode ?? String(code.drop(while: { $0 == "0" }))
+                return City(
+                    id: HERE_ID,
+                    name: exact?.name ?? m.name,
+                    tenki: m.tenki,
+                    yahoo: m.yahoo,
+                    yahooCity: yahooCity,
+                    lat: lat,
+                    lon: lon
+                )
+            }
         }
-        let yahooCity = exact?.pageCode ?? String(code.drop(while: { $0 == "0" }))
-        return City(
-            id: HERE_ID,
-            name: exact?.name ?? m.name,
-            tenki: m.tenki,
-            yahoo: m.yahoo,
-            yahooCity: yahooCity,
-            lat: lat,
-            lon: lon
-        )
+        // GSI 502/タイムアウト時は Apple CLGeocoder に自動フォールバック
+        if let fallback = await fallbackCityViaAppleGeocoder(lat: lat, lon: lon, table: table) {
+            return fallback
+        }
+        throw NetworkError.message("この場所の市区町村を特定できませんでした")
     }
 
     // MARK: - CLLocationManagerDelegate

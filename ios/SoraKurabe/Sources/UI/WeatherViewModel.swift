@@ -144,7 +144,7 @@ public final class WeatherViewModel {
             if city.id == HERE_ID {
                 loadActiveFeeds(force: true)
             }
-            refreshLocation()
+            refreshLocation(silent: CityPrefs.cachedHere() != nil)
         } else {
             loadActiveFeeds(force: true)
         }
@@ -406,10 +406,10 @@ public final class WeatherViewModel {
         if let last = locatedAt, Date().timeIntervalSince(last) < 300, city.id == HERE_ID {
             return
         }
-        refreshLocation()
+        refreshLocation(silent: CityPrefs.cachedHere() != nil)
     }
 
-    public func refreshLocation() {
+    public func refreshLocation(silent: Bool = false) {
         if locating { return }
         locating = true
         locError = nil
@@ -439,7 +439,10 @@ public final class WeatherViewModel {
                 }
             } catch {
                 locating = false
-                locError = WeatherRepository.friendlyError(error)
+                // バックグラウンド更新やキャッシュ済み現在地がある場合は邪魔なエラーダイアログを出さない
+                if !silent {
+                    locError = WeatherRepository.friendlyError(error)
+                }
                 if !isHere && overview.data == nil {
                     loadActiveFeeds(force: true)
                 }
@@ -502,7 +505,7 @@ public final class WeatherViewModel {
             return
         }
         if isHere && LocationService.shared.hasPermission {
-            refreshLocation()
+            refreshLocation(silent: CityPrefs.cachedHere() != nil)
         }
         loadActiveFeeds(force: true)
         loadDisaster(force: false)
@@ -515,7 +518,7 @@ public final class WeatherViewModel {
     public func refreshIfStale() {
         if isHere && LocationService.shared.hasPermission {
             if let last = locatedAt, Date().timeIntervalSince(last) >= 15 * 60 {
-                refreshLocation()
+                refreshLocation(silent: CityPrefs.cachedHere() != nil)
             }
         }
         loadActiveFeeds(force: false)
