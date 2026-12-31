@@ -288,16 +288,27 @@ def _summarize_day_weather_from_hourly(
         head = f"{first_ev['kind']}のち{head}"
 
     supplements: list[str] = []
+    emitted_kinds_before: dict[str, int] = {}
+    if is_two_phase:
+        if am_dom in ("雨", "雪", "雷雨"):
+            emitted_kinds_before[am_dom] = 11
+    elif head in ("雨", "雪", "雷雨"):
+        emitted_kinds_before[head] = 11
+
     for ev in rest:
-        already_seen = _has_kind_token(head, ev["kind"])
+        k = ev["kind"]
+        # 「再び」は同じ種類の天気がより早い時間帯にすでに発生していた場合のみ使用
+        is_recurrence = (k in emitted_kinds_before and ev["first_h"] > emitted_kinds_before[k])
         tp = _time_prefix(ev["first_h"], ev["last_h"])
-        if already_seen:
-            # 重要度S2: 同種イベントの再発生（例: 朝雨→昼晴れ→夜遅く再び雨）
-            supplements.append(f"{tp}再び{ev['kind']}" if tp != "一時" else f"再び{ev['kind']}")
+        if is_recurrence:
+            label = f"{tp}再び{k}" if tp != "一時" else f"再び{k}"
         elif tp == "一時":
-            supplements.append(f"一時{ev['kind']}")
+            label = f"一時{k}"
         else:
-            supplements.append(f"{tp}{ev['kind']}")
+            label = f"{tp}{k}"
+        if label not in supplements:
+            supplements.append(label)
+        emitted_kinds_before[k] = max(emitted_kinds_before.get(k, -1), ev["last_h"])
 
     if not supplements:
         return head

@@ -1185,6 +1185,16 @@ class TestAstraAuditFixes(unittest.TestCase):
             self.assertIn("再び", wx, f"Recurrence missing for {kind}: {wx}")
             self.assertIn(token, wx.split("再び", 1)[1], f"Recurring token missing: {wx}")
 
+        # 早朝に雪が断続して午後に本雪になる札幌型ケースで「早朝再び雪・早朝再び雪」と重複しないこと
+        h_sapporo = (
+            [(0, "雪", 0.5), (1, "雨", 0.5), (2, "雪", 0.5), (3, "雨", 0.5), (4, "雨", 0.5), (5, "雨", 0.5)]
+            + [(h, "雨", 1.0) for h in range(6, 12)]
+            + [(h, "雪", 1.0) for h in range(12, 24)]
+        )
+        wx_sap = _summarize_day_weather_from_hourly(h_sapporo)
+        self.assertNotIn("早朝再び", wx_sap, f"Early snow must not say 再び before PM snow: {wx_sap}")
+        self.assertEqual(wx_sap.count("早朝雪"), 1 if "早朝雪" in wx_sap else 0, f"Duplicate supplement: {wx_sap}")
+
     def test_r7_a1_all_1_to_23_missing_hours_and_positions_preserve_daily_60mm(self):
         """第7回A1: 1〜23時間すべての欠損数＋欠測位置（早朝/日中/深夜）で日別60mmが晴れに逆転しないこと"""
         jst = datetime.timezone(datetime.timedelta(hours=9))
