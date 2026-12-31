@@ -7,6 +7,9 @@ public struct AiScoreRow: Identifiable, Sendable, Hashable {
     public let sourceId: String
     public let label: String
     public let sampleDays: Int
+    public let tmaxDays: Int
+    public let tminDays: Int
+    public let rainDays: Int
     public let maeTmax: Double?
     public let maeTmin: Double?
     public let rainHitRate: Double?
@@ -211,6 +214,9 @@ public actor SoraKurabeAIRepository {
                     sourceId: r.sourceId,
                     label: r.label,
                     sampleDays: r.sampleDays ?? 0,
+                    tmaxDays: r.tmaxDays ?? r.sampleDays ?? 0,
+                    tminDays: r.tminDays ?? r.sampleDays ?? 0,
+                    rainDays: r.rainDays ?? r.sampleDays ?? 0,
                     maeTmax: r.maeTmax,
                     maeTmin: r.maeTmin,
                     rainHitRate: r.rainHitRate,
@@ -377,6 +383,9 @@ public actor SoraKurabeAIRepository {
         let sourceId: String
         let label: String
         let sampleDays: Int?
+        let tmaxDays: Int?
+        let tminDays: Int?
+        let rainDays: Int?
         let maeTmax: Double?
         let maeTmin: Double?
         let rainHitRate: Double?

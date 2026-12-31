@@ -91,13 +91,31 @@ def _bucket_basic(ja: str | None) -> str | None:
 def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) -> str | None:
     """1日の時間別推移 [(hour, single_weather_ja, rain_mm), ...] から
     『雨のち晴れ』『曇一時雨』『晴時々曇』など日本の天気予報らしい複合天気を生成する。
+    ※ 重要度S1: 日中(06..21時)の天気を重視しつつ、深夜・早朝(00..05時)および深夜(22..23時)の
+       雨・雪・雷を絶対に消さない（例: 0〜5時大雨60mm＋日中晴れ → 『雨のち晴れ』）。
     """
     if not day_hours:
         return None
 
-    # 日中〜夜(06..21時)を重視し、無ければ全日を使う
+    early = [(h, w, mm) for (h, w, mm) in day_hours if h < 6]
     daytime = [(h, w, mm) for (h, w, mm) in day_hours if 6 <= h <= 21]
+    late = [(h, w, mm) for (h, w, mm) in day_hours if h >= 22]
     use = daytime if len(daytime) >= 4 else day_hours
+
+    def _precip_kind(seg: list[tuple[int, str, float]], min_hrs: int = 1, min_mm: float = 1.0) -> str | None:
+        if not seg:
+            return None
+        thunder_hrs = sum(1 for _, w, _ in seg if w and "雷" in w)
+        snow_hrs = sum(1 for _, w, _ in seg if _bucket_basic(w) == "雪")
+        rain_hrs = sum(1 for _, w, mm in seg if (_bucket_basic(w) == "雨" or mm >= 0.5))
+        tot_mm = sum(mm for _, _, mm in seg)
+        if thunder_hrs >= 1:
+            return "雷雨"
+        if snow_hrs >= min_hrs:
+            return "雪"
+        if rain_hrs >= min_hrs or tot_mm >= min_mm:
+            return "雨"
+        return None
 
     am = [(h, w, mm) for (h, w, mm) in use if h < 12]
     pm = [(h, w, mm) for (h, w, mm) in use if h >= 12]
@@ -133,6 +151,9 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
     total_cloud_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "くもり")
     n_use = len(use)
 
+    early_precip = _precip_kind(early, min_hrs=2, min_mm=1.0)
+    late_precip = _precip_kind(late, min_hrs=1, min_mm=1.0)
+
     # 前半と後半で明確に天気が変わる場合 → 「〇〇のち△△」
     if am_dom and pm_dom and am_dom != pm_dom:
         return f"{am_dom}のち{pm_dom}"
@@ -140,6 +161,14 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
     base = am_dom or pm_dom or all_dom
     if not base:
         return None
+
+    # 深夜・早朝(00..05時)の有意な降水があり、日中は晴れ/くもりの場合 → 「雨のち晴れ」等
+    if base in ("晴れ", "くもり") and early_precip and total_rain_hrs == 0 and total_snow_hrs == 0:
+        return f"{early_precip}のち{base}"
+
+    # 日中は晴れ/くもりで、夜遅く(22..23時)に降水が始まる場合 → 「晴れのち雨」等
+    if base in ("晴れ", "くもり") and late_precip and total_rain_hrs == 0 and total_snow_hrs == 0:
+        return f"{base}のち{late_precip}"
 
     # 一時的な雨/雪（1〜3時間程度）
     if base in ("晴れ", "くもり"):
@@ -301,6 +330,37 @@ def _weighted_weather_hourly_ja(codes: dict[str, int], weights: dict[str, float]
     return best
 
 
+def _weighted_weather_daily_ja(codes: dict[str, int], weights: dict[str, float], daily_rain_mm: float | None = None) -> str | None:
+    """重要度S2: 日別フォールバック専用の天気判定（1日合計降水量を1時間降水量のしきい値と混同しない）。
+    - 日合計 >= 30.0mm の場合のみ大雨へ昇格
+    - 日合計 >= 2.0mm の場合は通常の雨（3.1mm程度で「大雨」にしない）
+    """
+    if not codes:
+        if daily_rain_mm is not None:
+            if daily_rain_mm >= 30.0:
+                return "大雨"
+            if daily_rain_mm >= 2.0:
+                return "雨"
+        return None
+
+    bucket_w: dict[str, float] = {}
+    for k, c in codes.items():
+        ja = _wmo_to_ja_hourly(c)
+        if not ja:
+            continue
+        w = max(0.05, float(weights.get(k, 0.25)))
+        bucket_w[ja] = bucket_w.get(ja, 0.0) + w
+    if not bucket_w:
+        return None
+    best = max(bucket_w.items(), key=lambda kv: kv[1])[0]
+    if daily_rain_mm is not None:
+        if daily_rain_mm >= 30.0 and "雪" not in best:
+            return "大雨"
+        if daily_rain_mm >= 2.0 and "雨" not in best and "雪" not in best:
+            return "雨"
+    return best
+
+
 def _load_active_models(conn, city_id: str) -> dict[tuple[int, str], dict]:
     rows = conn.execute(
         "SELECT * FROM model_versions WHERE city_id = ? AND is_active = 1",
@@ -435,7 +495,9 @@ def _calibrate_6h_blocks_to_daily(
 
 
 def _calibrate_hourly_pop_to_daily(raw_pop: float | None, raw_day_max: float | None, daily_pop: int | None) -> int | None:
-    """重要度S2: 1時間降水確率も6時間ブロックと同一の日別スケールで較正し、1h/6h/日別の矛盾を完全解消する。"""
+    """重要度S2/A1: 1時間降水確率も6時間ブロックと同一の日別スケールで較正し、1h/6h/日別の矛盾を完全解消する。
+    全24時間の元予報が0%なのに日別AI確率が高い(>=30%)場合は、6時間予報と同じく時間帯不明(None)を返す。
+    """
     if raw_pop is None:
         return None
     if daily_pop is None:
@@ -443,6 +505,8 @@ def _calibrate_hourly_pop_to_daily(raw_pop: float | None, raw_day_max: float | N
     if raw_day_max is not None and raw_day_max > 0.0:
         scaled = raw_pop * (float(daily_pop) / raw_day_max)
         return int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
+    if daily_pop >= 30:
+        return None
     return 0
 
 
@@ -489,7 +553,11 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             (nearest["id"],),
         ).fetchone()[0]
         live_ai_days = conn.execute(
-            "SELECT COUNT(DISTINCT target_date) FROM daily_scores WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?",
+            """
+            SELECT COUNT(DISTINCT target_date) FROM daily_scores
+            WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?
+              AND (abs_err_tmax IS NOT NULL OR abs_err_tmin IS NOT NULL OR rain_hit IS NOT NULL)
+            """,
             (nearest["id"], selected_live_lead, since),
         ).fetchone()[0]
 
@@ -621,7 +689,7 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         else:
             daily_bias_by_date[d_str] = 0.0
 
-        fallback_wx = _weighted_weather_hourly_ja(wcode_vals, w_rain, rain_mm=raw_pmm)
+        fallback_wx = _weighted_weather_daily_ja(wcode_vals, w_rain, daily_rain_mm=raw_pmm)
         wd_avg = _weighted_circular_deg(wd_vals, w_temp)
         ws_avg = _weighted_avg(ws_vals, w_temp)
         wind_str = f"{_deg_to_dir16(wd_avg) or ''} {ws_avg:.1f}m/s".strip() if ws_avg is not None else None
@@ -733,29 +801,28 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "humidity": cal_hum,
         }
 
-    # 2b) 重要度S3 + S2: 48時間予報を現在時刻基準で固定生成（欠損時刻は null 保持）＆日別降水確率と同一スケールで較正
+    # 2b) 重要度S3 + S2 + B1: 48時間予報を現在時刻基準で常に固定生成（完全欠損時も48件のnull枠を保持）
     hourly_out = []
-    if hourly_by_ts:
-        for h_off in range(48):
-            slot_ts = (now_hour_dt + datetime.timedelta(hours=h_off)).strftime("%Y-%m-%dT%H:00")
-            pt = hourly_by_ts.get(slot_ts)
-            if pt is None:
-                hourly_out.append({
-                    "time": slot_ts,
-                    "weather": None,
-                    "temp": None,
-                    "rainMm": None,
-                    "pop": None,
-                    "wind": None,
-                    "windDir": None,
-                    "humidity": None,
-                })
-            else:
-                d_str = slot_ts[:10]
-                d_pop = (daily_info.get(d_str) or {}).get("rainProb")
-                pt_copy = dict(pt)
-                pt_copy["pop"] = _calibrate_hourly_pop_to_daily(pt["pop"], day_raw_max_pop.get(d_str), d_pop)
-                hourly_out.append(pt_copy)
+    for h_off in range(48):
+        slot_ts = (now_hour_dt + datetime.timedelta(hours=h_off)).strftime("%Y-%m-%dT%H:00")
+        pt = hourly_by_ts.get(slot_ts)
+        if pt is None:
+            hourly_out.append({
+                "time": slot_ts,
+                "weather": None,
+                "temp": None,
+                "rainMm": None,
+                "pop": None,
+                "wind": None,
+                "windDir": None,
+                "humidity": None,
+            })
+        else:
+            d_str = slot_ts[:10]
+            d_pop = (daily_info.get(d_str) or {}).get("rainProb")
+            pt_copy = dict(pt)
+            pt_copy["pop"] = _calibrate_hourly_pop_to_daily(pt["pop"], day_raw_max_pop.get(d_str), d_pop)
+            hourly_out.append(pt_copy)
 
     # 3) 今日明日 + 週間10日を組み立て（時間別推移から複合天気を生成＆6時間確率を日別確率に整合較正）
     cur_block = min(3, now_jst.hour // 6)

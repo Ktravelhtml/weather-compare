@@ -17,7 +17,7 @@ from collector import (
 )
 from config import CITIES, CITY_BY_ID, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS, SOURCE_LABELS
 from db import get_conn, init_db
-from forecaster import build_ai_full
+from forecaster import _query_ranking, build_ai_full
 from trainer import generate_predictions, train_all_cities
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -247,35 +247,8 @@ def _get_ai_forecast(city_id: str) -> dict:
 
 
 def _query_score_table(conn, table: str, city_id: str, lead_days: int, since: str) -> list[dict]:
-    rows = conn.execute(
-        f"""
-        SELECT
-            source_id,
-            COUNT(*) as n_days,
-            AVG(abs_err_tmax) as mae_tmax,
-            AVG(abs_err_tmin) as mae_tmin,
-            AVG(rain_hit) as rain_hit_rate,
-            AVG(brier_score) as avg_brier
-        FROM {table}
-        WHERE city_id = ? AND lead_days = ? AND target_date >= ?
-        GROUP BY source_id
-        """,
-        (city_id, lead_days, since),
-    ).fetchall()
-    ranking = []
-    for r in rows:
-        sid = r["source_id"]
-        ranking.append({
-            "sourceId": sid,
-            "label": SOURCE_LABELS.get(sid, sid),
-            "sampleDays": r["n_days"],
-            "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
-            "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
-            "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
-            "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
-        })
-    ranking.sort(key=lambda x: (x["maeTmax"] is None, 99.0 if x["maeTmax"] is None else x["maeTmax"]))
-    return ranking
+    """重要度A2: forecaster.py の _query_ranking と完全同一の集計関数を使用（全指標null行除外・項目別日数付き）。"""
+    return _query_ranking(conn, table, city_id, lead_days, since)
 
 
 def _get_scoreboard(city_id: str, days: int = 30, lead_days: int = 1) -> dict:
@@ -287,7 +260,11 @@ def _get_scoreboard(city_id: str, days: int = 30, lead_days: int = 1) -> dict:
         live_ranking = _query_score_table(conn, "daily_scores", city["id"], lead_days, since)
         backtest_ranking = _query_score_table(conn, "backtest_scores", city["id"], lead_days, since)
         live_ai_days = conn.execute(
-            "SELECT COUNT(*) FROM daily_scores WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?",
+            """
+            SELECT COUNT(DISTINCT target_date) FROM daily_scores
+            WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?
+              AND (abs_err_tmax IS NOT NULL OR abs_err_tmin IS NOT NULL OR rain_hit IS NOT NULL)
+            """,
             (city["id"], lead_days, since),
         ).fetchone()[0]
         ranking_mode = "live" if live_ai_days >= 7 else "backtest"

@@ -153,15 +153,36 @@ public struct AiScoreboardSheet: View {
                                         .foregroundStyle(isAi ? aiColor : .primary)
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(row.maeTmax.map { String(format: "%.2f°", $0) } ?? "—")
-                                        .font(.caption.weight(isAi ? .bold : .regular).monospacedDigit())
-                                        .frame(width: 58, alignment: .trailing)
-                                    Text(row.maeTmin.map { String(format: "%.2f°", $0) } ?? "—")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 58, alignment: .trailing)
-                                    Text(row.rainHitRate.map { String(format: "%.0f%%", $0) } ?? "—")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 48, alignment: .trailing)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text(row.maeTmax.map { String(format: "%.2f°", $0) } ?? "—")
+                                            .font(.caption.weight(isAi ? .bold : .regular).monospacedDigit())
+                                        if row.maeTmax != nil, row.tmaxDays > 0 {
+                                            Text("\(row.tmaxDays)日")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(width: 58, alignment: .trailing)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text(row.maeTmin.map { String(format: "%.2f°", $0) } ?? "—")
+                                            .font(.caption.monospacedDigit())
+                                        if row.maeTmin != nil, row.tminDays > 0 {
+                                            Text("\(row.tminDays)日")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(width: 58, alignment: .trailing)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text(row.rainHitRate.map { String(format: "%.0f%%", $0) } ?? "—")
+                                            .font(.caption.monospacedDigit())
+                                        if row.rainHitRate != nil, row.rainDays > 0 {
+                                            Text("\(row.rainDays)日")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(width: 48, alignment: .trailing)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.sorakurabe.data.AiFullPayload
 import app.sorakurabe.data.Source
 import java.util.Locale
@@ -287,25 +288,34 @@ fun AiScoreboardSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    row.maeTmax?.let { "${String.format(Locale.US, "%.2f", it)}°" } ?: "—",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isAi) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.weight(0.9f),
-                                    textAlign = TextAlign.End,
-                                )
-                                Text(
-                                    row.maeTmin?.let { "${String.format(Locale.US, "%.2f", it)}°" } ?: "—",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(0.9f),
-                                    textAlign = TextAlign.End,
-                                )
-                                Text(
-                                    row.rainHitRate?.let { "${String.format(Locale.US, "%.0f", it)}%" } ?: "—",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(0.8f),
-                                    textAlign = TextAlign.End,
-                                )
+                                Column(Modifier.weight(0.9f), horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        row.maeTmax?.let { "${String.format(Locale.US, "%.2f", it)}°" } ?: "—",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isAi) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                    if (row.maeTmax != null && row.tmaxDays > 0) {
+                                        Text("${row.tmaxDays}日", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = cs.onSurfaceVariant)
+                                    }
+                                }
+                                Column(Modifier.weight(0.9f), horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        row.maeTmin?.let { "${String.format(Locale.US, "%.2f", it)}°" } ?: "—",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    if (row.maeTmin != null && row.tminDays > 0) {
+                                        Text("${row.tminDays}日", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = cs.onSurfaceVariant)
+                                    }
+                                }
+                                Column(Modifier.weight(0.8f), horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        row.rainHitRate?.let { "${String.format(Locale.US, "%.0f", it)}%" } ?: "—",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    if (row.rainHitRate != null && row.rainDays > 0) {
+                                        Text("${row.rainDays}日", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = cs.onSurfaceVariant)
+                                    }
+                                }
                             }
                         }
                     }

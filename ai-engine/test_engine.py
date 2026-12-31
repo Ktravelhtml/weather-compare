@@ -27,6 +27,7 @@ from forecaster import (
     _dom_cache,
     _fetch_domestic_smap,
     _summarize_day_weather_from_hourly,
+    _weighted_weather_daily_ja,
     _wmo_to_ja_hourly,
     build_ai_full,
 )
@@ -738,6 +739,184 @@ class TestAstraAuditFixes(unittest.TestCase):
         s_huge = _serialize_job_summary(huge)
         parsed_huge = json.loads(s_huge)
         self.assertTrue(parsed_huge["truncated"])
+
+    # --- 第4回再監査回帰テスト（単体＋build_ai_full結合テスト: S1, S2, A1, A2, B1） ---
+
+    def test_r4_s1_overnight_heavy_rain_not_dropped_unit_and_integration(self):
+        """第4回S1: 0〜5時毎時10mm大雨＋6〜23時晴れ(日合計60mm)で『晴れ』にならず『雨のち晴れ』になること"""
+        hours = [(h, "大雨", 10.0) for h in range(0, 6)] + [(h, "晴れ", 0.0) for h in range(6, 24)]
+        wx = _summarize_day_weather_from_hourly(hours)
+        self.assertEqual(wx, "雨のち晴れ")
+
+        # build_ai_full 結合テスト
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 9, 0, tzinfo=jst)
+        om = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [14.0],
+                "temperature_2m_min_jma_seamless": [6.0],
+                "precipitation_sum_jma_seamless": [60.0],
+                "precipitation_probability_max_jma_seamless": [100.0],
+                "weather_code_jma_seamless": [1],
+            },
+            "hourly": {
+                "time": [f"2026-12-31T{h:02d}:00" for h in range(24)],
+                "temperature_2m_jma_seamless": [10.0] * 24,
+                "precipitation_jma_seamless": [10.0] * 6 + [0.0] * 18,
+                "precipitation_probability_jma_seamless": [100.0] * 6 + [0.0] * 18,
+                "weather_code_jma_seamless": [65] * 6 + [1] * 18,
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r4_s1.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["overview"]["days"][0]["weather"], "雨のち晴れ")
+        self.assertEqual(res["weekly"][0]["weather"], "雨のち晴れ")
+
+    def test_r4_s2_daily_3mm_not_heavy_rain_unit_and_integration(self):
+        """第4回S2: 日合計3.1mm・時間別欠損・晴れ系コードで『大雨』にならず『雨』になること"""
+        wx_3mm = _weighted_weather_daily_ja({"jma_seamless": 1}, {"jma_seamless": 1.0}, daily_rain_mm=3.1)
+        self.assertEqual(wx_3mm, "雨")
+        wx_35mm = _weighted_weather_daily_ja({"jma_seamless": 1}, {"jma_seamless": 1.0}, daily_rain_mm=35.0)
+        self.assertEqual(wx_35mm, "大雨")
+
+        # build_ai_full 結合テスト（時間別欠損・日合計3.1mm）
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 9, 0, tzinfo=jst)
+        om = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [12.0],
+                "temperature_2m_min_jma_seamless": [5.0],
+                "precipitation_sum_jma_seamless": [3.1],
+                "precipitation_probability_max_jma_seamless": [60.0],
+                "weather_code_jma_seamless": [1],
+            },
+            "hourly": {"time": []},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r4_s2.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["overview"]["days"][0]["weather"], "雨")
+        self.assertNotEqual(res["overview"]["days"][0]["weather"], "大雨")
+
+    def test_r4_a1_hourly_pop_none_when_daily_80_and_all_zero_integration(self):
+        """第4回A1: 日別80%かつ全24時間の元予報が0%のとき、6時間だけでなく1時間予報もNoneになること"""
+        self.assertIsNone(_calibrate_hourly_pop_to_daily(0.0, 0.0, 80))
+        self.assertEqual(_calibrate_hourly_pop_to_daily(0.0, 0.0, 10), 0)
+
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 9, 0, tzinfo=jst)
+        om = {
+            "daily": {
+                "time": ["2026-12-31"],
+                "temperature_2m_max_jma_seamless": [12.0],
+                "temperature_2m_min_jma_seamless": [5.0],
+                "precipitation_sum_jma_seamless": [0.0],
+                "precipitation_probability_max_jma_seamless": [80.0],
+                "weather_code_jma_seamless": [3],
+            },
+            "hourly": {
+                "time": [f"2026-12-31T{h:02d}:00" for h in range(24)],
+                "temperature_2m_jma_seamless": [10.0] * 24,
+                "precipitation_jma_seamless": [0.0] * 24,
+                "precipitation_probability_jma_seamless": [0.0] * 24,
+                "weather_code_jma_seamless": [3] * 24,
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r4_a1.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["overview"]["days"][0]["rainProb"], 80)
+        self.assertEqual(res["overview"]["days"][0]["precip"], [None, None, None, None])
+        today_pts = [p for p in res["hourly"]["points"] if p["time"].startswith("2026-12-31")]
+        self.assertTrue(all(p["pop"] is None for p in today_pts), f"Expected all None hourly pops, got {[p['pop'] for p in today_pts]}")
+
+    def test_r4_a2_null_score_rows_excluded_in_ai_full_and_app_scoreboard(self):
+        """第4回A2: 正常採点1日＋全指標null採点6日で liveSampleDays=1・rankingMode=backtest に統一されること"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r4_a2.db")
+            init_db(db_path)
+            today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
+            with get_conn(db_path) as conn:
+                d0 = (today - datetime.timedelta(days=1)).isoformat()
+                conn.execute(
+                    "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin, rain_hit) VALUES ('amagasaki', ?, 1, 'ai_blend', 0.5, 0.4, 1)",
+                    (d0,),
+                )
+                for i in range(2, 8):
+                    di = (today - datetime.timedelta(days=i)).isoformat()
+                    conn.execute(
+                        "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin, rain_hit) VALUES ('amagasaki', ?, 1, 'ai_blend', NULL, NULL, NULL)",
+                        (di,),
+                    )
+                rk_app = _query_score_table(conn, "daily_scores", "amagasaki", 1, (today - datetime.timedelta(days=30)).isoformat())
+
+            empty_om = {"daily": {"time": [today.isoformat()]}, "hourly": {"time": []}}
+            with patch("forecaster._fetch_open_meteo_ensemble", return_value=empty_om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+
+            sb = res["scoreboard"]
+            self.assertEqual(sb["liveSampleDays"], 1)
+            self.assertEqual(sb["rankingMode"], "backtest")
+            self.assertEqual(rk_app[0]["sampleDays"], 1)
+            self.assertEqual(rk_app[0]["tmaxDays"], 1)
+            self.assertEqual(rk_app[0]["rainDays"], 1)
+
+    def test_r4_b1_all_hourly_missing_still_returns_48_null_slots(self):
+        """第4回B1: 時間別データが完全にゼロでも現在時刻基準の48件null枠を返すこと"""
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 10, 0, tzinfo=jst)
+        om = {"daily": {"time": ["2026-12-31"]}, "hourly": {"time": []}}
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r4_b1.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            with patch("forecaster.datetime.datetime", _FakeDT), \
+                 patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        pts = res["hourly"]["points"]
+        self.assertEqual(len(pts), 48)
+        self.assertEqual(pts[0]["time"], "2026-12-31T10:00")
+        self.assertTrue(all(p["temp"] is None and p["weather"] is None for p in pts))
 
 
 if __name__ == "__main__":
