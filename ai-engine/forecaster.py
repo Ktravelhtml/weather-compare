@@ -110,14 +110,13 @@ def _summarize_day_weather_from_hourly(
     if len(distinct_hours) < 12 or not (has_am_cov and has_pm_cov):
         return None
 
-    # 重要度A1: 1〜23時間の部分欠損(len < 24)で日別モデルが有意な降水(>=5mm)を示しているのに
-    # 取得できた時間別積算降水量が25%未満の場合、または24時間あっても日別>=15mmに対し時間別が完全乾燥(0.5mm未満)の場合は
-    # 日別モデルの判定を優先する（22時間の崖を撤廃し全欠損数・欠測位置で一貫判定）
+    # 重要度A1: 1〜23時間の部分欠損(len < 24)で日別>=5mmに対し時間別<25%、
+    # または24時間揃っていても日別>=15mmに対し時間別積算が10%未満(例: 日別60mm vs 時間別2.4mm)の場合は日別モデルを優先
     hourly_rain_sum = sum(max(0.0, float(mm or 0.0)) for _, _, mm in sorted_hours)
     if daily_rain_mm is not None:
         if len(distinct_hours) < 24 and daily_rain_mm >= 5.0 and hourly_rain_sum < daily_rain_mm * 0.25:
             return None
-        if daily_rain_mm >= 15.0 and hourly_rain_sum < 0.5:
+        if daily_rain_mm >= 15.0 and hourly_rain_sum < max(0.5, daily_rain_mm * 0.10):
             return None
 
     def _hour_kind(w: str | None, mm: float) -> str:
@@ -308,6 +307,9 @@ def _summarize_day_weather_from_hourly(
             label = f"{tp}再び{k}" if tp != "一時" else f"再び{k}"
         elif tp == "一時":
             label = f"一時{k}"
+        elif _has_kind_token(head, k):
+            # 例: 「雨のち雪」に対して早朝にも雪がある場合 → 「早朝も雪」と自然な日本語にする
+            label = f"{tp}も{k}"
         else:
             label = f"{tp}{k}"
         if label not in supplements:

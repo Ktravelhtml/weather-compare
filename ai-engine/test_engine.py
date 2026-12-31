@@ -1193,7 +1193,11 @@ class TestAstraAuditFixes(unittest.TestCase):
         )
         wx_sap = _summarize_day_weather_from_hourly(h_sapporo)
         self.assertNotIn("早朝再び", wx_sap, f"Early snow must not say 再び before PM snow: {wx_sap}")
-        self.assertEqual(wx_sap.count("早朝雪"), 1 if "早朝雪" in wx_sap else 0, f"Duplicate supplement: {wx_sap}")
+        self.assertIn("早朝も雪", wx_sap, f"Expected natural 早朝も雪: {wx_sap}")
+
+        # 24時間すべて0.1mm(計2.4mm)・晴れコードでも日別60mm大雨なら日別モデルを優先
+        h_24_tiny = [(h, "晴れ", 0.1) for h in range(24)]
+        self.assertIsNone(_summarize_day_weather_from_hourly(h_24_tiny, daily_rain_mm=60.0, daily_pop=90))
 
     def test_r7_a1_all_1_to_23_missing_hours_and_positions_preserve_daily_60mm(self):
         """第7回A1: 1〜23時間すべての欠損数＋欠測位置（早朝/日中/深夜）で日別60mmが晴れに逆転しないこと"""
