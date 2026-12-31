@@ -88,66 +88,71 @@ def _bucket_basic(ja: str | None) -> str | None:
     return "くもり"
 
 
-def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) -> str | None:
-    """1日の時間別推移 [(hour, single_weather_ja, rain_mm), ...] から
-    『雨のち晴れ』『曇一時雨』『晴時々曇』『雨のちくもり』『晴れのち雷雨』など
-    日本の天気予報らしい複合天気を生成する。
-    ※ 重要度S1/S2/S3:
-       - 時間別データが12時間未満、または午前(0..11時)/午後(12..23時)のどちらかが完全欠損の場合は
-         None を返し、日別モデル(_weighted_weather_daily_ja)の判定を優先する。
-       - 複合天気生成後に全24時間の重要イベント（雷・雪・早朝/深夜の有意な降水）が
-         抜け落ちていないか必ず事後検証し、消失を完全防止する。
+def _summarize_day_weather_from_hourly(
+    day_hours: list[tuple[int, str, float]],
+    daily_rain_mm: float | None = None,
+    daily_pop: int | None = None,
+) -> str | None:
+    """1日の時間別推移 [(hour, single_weather_ja, rain_mm), ...] を構造化イベントとして解析し、
+    時系列順に矛盾のない日別天気文字列を生成する（文字列置換パッチを完全廃止）。
+    - 取得時間数不足(<12h)、午前/午後片側欠損、または部分欠損(<22h)かつ日別降水量と大きく矛盾する場合は
+      None を返し日別モデル(_weighted_weather_daily_ja)の判定を優先する（重要度A1/S3）。
+    - 全24時間の雷雨・雪・有意な雨を発生時刻順に構造化し、主要天気＋補足天気として
+      時系列順序と全イベントの保持を保証する（重要度S1/S2/S3）。
     """
     if not day_hours:
         return None
 
-    distinct_hours = {h for h, _, _ in day_hours}
+    sorted_hours = sorted(day_hours, key=lambda x: x[0])
+    distinct_hours = {h for h, _, _ in sorted_hours}
     has_am_cov = any(h < 12 for h in distinct_hours)
     has_pm_cov = any(h >= 12 for h in distinct_hours)
     if len(distinct_hours) < 12 or not (has_am_cov and has_pm_cov):
-        # S3: 時間別データが部分欠損・極端偏りのときは日別モデル判定を優先させる
         return None
 
-    early = [(h, w, mm) for (h, w, mm) in day_hours if h < 6]
-    daytime = [(h, w, mm) for (h, w, mm) in day_hours if 6 <= h <= 21]
-    late = [(h, w, mm) for (h, w, mm) in day_hours if h >= 22]
-    use = daytime if len(daytime) >= 4 else day_hours
-
-    def _precip_kind(seg: list[tuple[int, str, float]], min_hrs: int = 1, min_mm: float = 1.0) -> str | None:
-        if not seg:
+    # 重要度A1: 部分欠損(<22h)で日別モデルが有意な降水(>=5mm)を示しているのに
+    # 取得できた時間別データにほとんど雨が無い場合は、欠損時間帯に降っている可能性が高いため日別モデルを優先
+    hourly_rain_sum = sum(max(0.0, float(mm or 0.0)) for _, _, mm in sorted_hours)
+    if len(distinct_hours) < 22 and daily_rain_mm is not None and daily_rain_mm >= 5.0:
+        if hourly_rain_sum < daily_rain_mm * 0.25:
             return None
-        thunder_hrs = sum(1 for _, w, _ in seg if w and "雷" in w)
-        snow_hrs = sum(1 for _, w, _ in seg if _bucket_basic(w) == "雪")
-        rain_hrs = sum(1 for _, w, mm in seg if (_bucket_basic(w) == "雨" or mm >= 0.5))
-        tot_mm = sum(mm for _, _, mm in seg)
-        if thunder_hrs >= 1:
-            return "雷雨"
-        if snow_hrs >= min_hrs:
-            return "雪"
-        if rain_hrs >= min_hrs or tot_mm >= min_mm:
-            return "雨"
-        return None
 
-    am = [(h, w, mm) for (h, w, mm) in use if h < 12]
-    pm = [(h, w, mm) for (h, w, mm) in use if h >= 12]
+    def _hour_kind(w: str | None, mm: float) -> str:
+        if w and "雷" in w:
+            return "雷雨"
+        b = _bucket_basic(w) or "くもり"
+        if b == "雪":
+            return "雪"
+        if b == "雨" or mm >= 0.5:
+            return "雨"
+        return b
+
+    classified = [(h, _hour_kind(w, float(mm or 0.0)), float(mm or 0.0)) for (h, w, mm) in sorted_hours]
+    daytime = [x for x in classified if 6 <= x[0] <= 21]
+    use = daytime if len(daytime) >= 4 else classified
+    am = [x for x in use if x[0] < 12]
+    pm = [x for x in use if x[0] >= 12]
 
     def dominant(seg: list[tuple[int, str, float]]) -> str | None:
         if not seg:
             return None
-        counts: dict[str, float] = {}
+        counts: dict[str, int] = {}
         thunder_hrs = 0
         rain_hrs = 0
         snow_hrs = 0
-        for _, w, mm in seg:
-            if w and "雷" in w:
+        for _, k, _ in seg:
+            if k == "雷雨":
                 thunder_hrs += 1
-            b = _bucket_basic(w) or "くもり"
-            if b == "雪":
-                snow_hrs += 1
-            elif b == "雨" or mm >= 0.5:
                 rain_hrs += 1
-                b = "雨"
-            counts[b] = counts.get(b, 0.0) + 1.0
+                counts["雷雨"] = counts.get("雷雨", 0) + 1
+            elif k == "雪":
+                snow_hrs += 1
+                counts["雪"] = counts.get("雪", 0) + 1
+            elif k == "雨":
+                rain_hrs += 1
+                counts["雨"] = counts.get("雨", 0) + 1
+            else:
+                counts[k] = counts.get(k, 0) + 1
         n = len(seg)
         if snow_hrs >= max(2, n * 0.35):
             return "雪"
@@ -161,91 +166,114 @@ def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) 
     pm_dom = dominant(pm)
     all_dom = dominant(use)
 
-    total_thunder_hrs = sum(1 for _, w, _ in use if w and "雷" in w)
-    total_rain_hrs = sum(1 for _, w, mm in use if (_bucket_basic(w) == "雨" or mm >= 0.5))
-    total_snow_hrs = sum(1 for _, w, mm in use if _bucket_basic(w) == "雪")
-    total_sun_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "晴れ")
-    total_cloud_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "くもり")
-    n_use = len(use)
-
-    early_precip = _precip_kind(early, min_hrs=2, min_mm=1.0)
-    late_precip = _precip_kind(late, min_hrs=1, min_mm=1.0)
-    any_thunder_24h = any(w and "雷" in w for _, w, _ in day_hours)
-    any_snow_24h = any(_bucket_basic(w) == "雪" for _, w, _ in day_hours)
-
-    # 1) 候補の複合天気を生成
-    candidate: str | None = None
+    # 1) 日中の主要天気（base）を構築
     if am_dom and pm_dom and am_dom != pm_dom:
-        candidate = f"{am_dom}のち{pm_dom}"
+        base = f"{am_dom}のち{pm_dom}"
     else:
-        base = am_dom or pm_dom or all_dom
-        if not base:
+        dom = am_dom or pm_dom or all_dom
+        if not dom:
             return None
+        n_use = len(use)
+        sun_hrs = sum(1 for _, k, _ in use if k == "晴れ")
+        cloud_hrs = sum(1 for _, k, _ in use if k == "くもり")
+        rain_like_hrs = sum(1 for _, k, _ in use if k in ("雨", "雷雨"))
+        if dom == "晴れ" and cloud_hrs >= max(2, n_use * 0.25) and rain_like_hrs == 0:
+            base = "晴時々曇"
+        elif dom == "くもり" and sun_hrs >= max(2, n_use * 0.25) and rain_like_hrs == 0:
+            base = "曇時々晴"
+        elif dom == "雨" and rain_like_hrs <= max(3, int(n_use * 0.35)):
+            base = "曇時々雨"
+        elif dom == "雨" and sun_hrs >= 3:
+            base = "雨時々晴"
+        else:
+            base = dom
+
+    # 2) 全24時間から重要イベント（雷雨・雪・雨）を時刻情報付きで構造化抽出
+    events: list[dict] = []
+    for kind in ("雷雨", "雪", "雨"):
+        matched = [x for x in classified if x[1] == kind]
+        if not matched:
+            continue
+        hrs = len(matched)
+        tot_mm = sum(x[2] for x in matched)
+        first_h = matched[0][0]
+        last_h = matched[-1][0]
+        # 雷雨・雪は1時間でも重要。雨は日中1時間以上・深夜1時間以上・早朝2時間以上・または1.0mm以上で重要
+        if kind in ("雷雨", "雪"):
+            is_sig = True
+        else:
+            in_day_or_late = any(h >= 6 for h, _, _ in matched)
+            is_sig = in_day_or_late or hrs >= 2 or tot_mm >= 1.0
+        if is_sig:
+            events.append({
+                "kind": kind,
+                "first_h": first_h,
+                "last_h": last_h,
+                "hrs": hrs,
+                "tot_mm": tot_mm,
+            })
+
+    # 発生時刻順にソート（同時刻なら重要度順: 雷雨 > 雪 > 雨）
+    prio = {"雷雨": 0, "雪": 1, "雨": 2}
+    events.sort(key=lambda e: (e["first_h"], prio[e["kind"]]))
+
+    def _is_represented(wx: str, kind: str) -> bool:
+        if kind == "雷雨":
+            return "雷" in wx
+        if kind == "雪":
+            return "雪" in wx
+        return any(tok in wx for tok in ("雨", "雪", "雷"))
+
+    def _time_prefix(first_h: int, last_h: int) -> str:
+        if last_h <= 5:
+            return "早朝"
+        if first_h >= 22:
+            return "夜遅く"
+        if first_h >= 18:
+            return "夜"
+        if last_h <= 11:
+            return "午前"
+        if first_h >= 12:
+            return "午後"
+        return "一時"
+
+    missing = [ev for ev in events if not _is_represented(base, ev["kind"])]
+    if not missing:
+        return base
+
+    # 3) 構造化イベントを時系列順に統合（文字列置換は一切行わない）
+    base_has_precip = any(tok in base for tok in ("雨", "雪", "雷"))
+    # 単一イベントで base が晴れ/くもり系のみの場合は自然な日本語1語に統合
+    if not base_has_precip and len(missing) == 1:
+        ev = missing[0]
+        if ev["last_h"] <= 5:
+            return f"{ev['kind']}のち{pm_dom or am_dom or '晴れ'}"
+        if ev["first_h"] >= 22:
+            return f"{am_dom or pm_dom or 'くもり'}のち{ev['kind']}"
         if base in ("晴れ", "くもり"):
-            if total_thunder_hrs >= 1:
-                candidate = f"{base}一時雷雨"
-            elif total_snow_hrs >= 1:
-                candidate = f"{base}一時雪"
-            elif total_rain_hrs >= 1:
-                candidate = f"{base}一時雨"
-            elif base == "晴れ" and total_cloud_hrs >= max(2, n_use * 0.25):
-                candidate = "晴時々曇"
-            elif base == "くもり" and total_sun_hrs >= max(2, n_use * 0.25):
-                candidate = "曇時々晴"
-            else:
-                candidate = base
-        elif base == "雨":
-            if total_rain_hrs <= max(3, int(n_use * 0.35)):
-                candidate = "曇時々雨"
-            elif total_sun_hrs >= 3:
-                candidate = "雨時々晴"
-            else:
-                candidate = base
+            return f"{base}一時{ev['kind']}"
+
+    # 複数イベント（例: 早朝雪＋夜遅く雷雨）や base にすでに天気変化がある場合は時系列順で明確に表現
+    head = base
+    rest = list(missing)
+    # 早朝イベントが先頭で base に降水が無い場合、「早朝イベントのち日中base」に統合し残りを後ろへ時系列付加
+    if not base_has_precip and rest and rest[0]["last_h"] <= 5:
+        first_ev = rest.pop(0)
+        head = f"{first_ev['kind']}のち{pm_dom or am_dom or '晴れ'}"
+
+    supplements: list[str] = []
+    for ev in rest:
+        if _is_represented(head, ev["kind"]):
+            continue
+        tp = _time_prefix(ev["first_h"], ev["last_h"])
+        if tp == "一時":
+            supplements.append(f"一時{ev['kind']}")
         else:
-            candidate = base
+            supplements.append(f"{tp}{ev['kind']}")
 
-    # 2) 事後検証ガード（S1/S2）: 全24時間の重要イベント（雷・雪・早朝/深夜の有意な降水）が消失していないか保証
-    def _has_precip(wx: str) -> bool:
-        return any(k in wx for k in ("雨", "雪", "雷"))
-
-    # 2a) 雷雨の消失防止
-    if any_thunder_24h and "雷" not in candidate:
-        if late_precip == "雷雨" and not _has_precip(candidate):
-            candidate = f"{am_dom or pm_dom or 'くもり'}のち雷雨"
-        elif early_precip == "雷雨" and not _has_precip(candidate):
-            candidate = f"雷雨のち{pm_dom or am_dom or '晴れ'}"
-        elif "一時雨" in candidate:
-            candidate = candidate.replace("一時雨", "一時雷雨")
-        elif "雨" in candidate:
-            candidate = candidate.replace("雨", "雷雨", 1)
-        else:
-            candidate = f"{candidate}一時雷雨"
-
-    # 2b) 早朝(0..5時)の有意な降水が消失していたら「〇〇のち△△」へ反映（例: 0-5時大雨+6-11時晴れ+12-23時くもり → 雨のちくもり）
-    if early_precip and not _has_precip(candidate):
-        after_dom = pm_dom or am_dom or "くもり"
-        candidate = f"{early_precip}のち{after_dom}"
-
-    # 2c) 深夜(22..23時)の有意な降水が消失していたら「〇〇のち△△」へ反映
-    if late_precip and not _has_precip(candidate):
-        before_dom = am_dom or pm_dom or "くもり"
-        candidate = f"{before_dom}のち{late_precip}"
-
-    # 2d) 雪の消失防止
-    if any_snow_24h and "雪" not in candidate:
-        if not _has_precip(candidate):
-            candidate = f"{candidate}一時雪"
-        elif "雨" in candidate and not any_thunder_24h:
-            snow_late = any(_bucket_basic(w) == "雪" for h, w, _ in day_hours if h >= 12)
-            snow_early = any(_bucket_basic(w) == "雪" for h, w, _ in day_hours if h < 12)
-            if snow_late and not snow_early:
-                candidate = "雨のち雪"
-            elif snow_early and not snow_late:
-                candidate = "雪のち雨"
-            else:
-                candidate = candidate.replace("雨", "雪", 1)
-
-    return candidate
+    if not supplements:
+        return head
+    return f"{head} {'・'.join(supplements)}"
 
 
 def _deg_to_dir16(deg: float | None) -> str | None:
@@ -769,6 +797,7 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         daily_info[d_str] = {
             "dataAvailable": True,
             "weather": fallback_wx,
+            "rawRainMm": raw_pmm,
             "high": int(round(final_tmax)) if final_tmax is not None else None,
             "low": int(round(final_tmin)) if final_tmin is not None else None,
             "highExact": round(final_tmax, 1) if final_tmax is not None else None,
@@ -907,7 +936,12 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             continue
 
         # 時間別推移から「雨のち晴れ」「曇一時雨」「晴時々曇」などの自然な日別天気を生成
-        compound_wx = _summarize_day_weather_from_hourly(day_hours_map.get(d_str) or [])
+        # 欠損・日別降水量矛盾時は None が返り日別モデル判定(info["weather"])へフォールバック
+        compound_wx = _summarize_day_weather_from_hourly(
+            day_hours_map.get(d_str) or [],
+            daily_rain_mm=info.get("rawRainMm"),
+            daily_pop=info.get("rainProb"),
+        )
         day_wx = compound_wx or info["weather"]
 
         if d_str >= today_str:

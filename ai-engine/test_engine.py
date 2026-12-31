@@ -1051,7 +1051,8 @@ class TestAstraAuditFixes(unittest.TestCase):
                         all_wxs = (e_wx, am_wx, pm_wx, l_wx)
                         if "雷雨" in all_wxs:
                             self.assertIn("雷", out, f"Thunder lost for {all_wxs} -> {out}")
-                        if "雪" in all_wxs and "雷雨" not in all_wxs:
+                        if "雪" in all_wxs:
+                            # 第6回S1: 雷雨と共存する194通りも含め、全625通りで雪の保持を例外なく検証！
                             self.assertIn("雪", out, f"Snow lost for {all_wxs} -> {out}")
                         if any(w in ("雨", "雪", "雷雨") for w in all_wxs):
                             self.assertTrue(
@@ -1060,6 +1061,92 @@ class TestAstraAuditFixes(unittest.TestCase):
                             )
                         checked += 1
         self.assertEqual(checked, 625)  # 5^4 = 625 combinations!
+
+    # --- 第6回再監査回帰テスト（S1〜S3, A1: 24時刻大雨・時系列順序・12〜18h境界値・build_ai_full結合） ---
+
+    def test_r6_s2_single_heavy_rain_hour_preserved_across_all_24_hours(self):
+        """第6回S2: 午前晴れ・午後くもりで0〜23時のどの1時間に10mm大雨が起きても雨が絶対に消えないこと"""
+        for rain_h in range(24):
+            hours = []
+            for h in range(24):
+                if h == rain_h:
+                    hours.append((h, "大雨", 10.0))
+                elif h < 12:
+                    hours.append((h, "晴れ", 0.0))
+                else:
+                    hours.append((h, "くもり", 0.0))
+            wx = _summarize_day_weather_from_hourly(hours)
+            self.assertIsNotNone(wx)
+            self.assertIn("雨", wx, f"1h heavy rain at {rain_h}:00 vanished -> {wx}")
+
+    def test_r6_s3_chronological_thunder_order_not_reversed(self):
+        """第6回S3: 0-12時雨・12-22時晴れ・22-24時雷雨で『雷雨のち晴れ』に逆転せず、夜の雷雨が後ろに来ること"""
+        hours = (
+            [(h, "雨", 2.0) for h in range(0, 12)]
+            + [(h, "晴れ", 0.0) for h in range(12, 22)]
+            + [(h, "雷雨", 8.0) for h in range(22, 24)]
+        )
+        wx = _summarize_day_weather_from_hourly(hours)
+        self.assertIsNotNone(wx)
+        self.assertIn("雨", wx)
+        self.assertIn("晴れ", wx)
+        self.assertIn("雷", wx)
+        self.assertFalse(wx.startswith("雷雨のち晴れ"), f"Thunder time order reversed: {wx}")
+        self.assertLess(wx.index("晴れ"), wx.index("雷"), f"Night thunder must appear after daytime sun: {wx}")
+
+        # 雪(0-6時) + 晴れ(6-22時) + 雷雨(22-24時) → 雪が先、雷雨が後
+        hours_snow_thunder = (
+            [(h, "雪", 1.0) for h in range(0, 6)]
+            + [(h, "晴れ", 0.0) for h in range(6, 22)]
+            + [(h, "雷雨", 8.0) for h in range(22, 24)]
+        )
+        wx_st = _summarize_day_weather_from_hourly(hours_snow_thunder)
+        self.assertIn("雪", wx_st)
+        self.assertIn("雷", wx_st)
+        self.assertLess(wx_st.index("雪"), wx_st.index("雷"), f"Snow/thunder order wrong: {wx_st}")
+
+    def test_r6_a1_partial_missing_12_to_18_hours_does_not_flip_daily_60mm_to_sunny(self):
+        """第6回A1: 日別大雨60mm・降水確率90%で時間別が1〜18時間だけ晴れ(残り欠損)でも『大雨』を維持すること"""
+        jst = datetime.timezone(datetime.timedelta(hours=9))
+        fake_now = datetime.datetime(2026, 12, 31, 9, 0, tzinfo=jst)
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_r6_a1.db")
+            init_db(db_path)
+
+            class _FakeDT(datetime.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fake_now
+
+            for n_valid in (1, 11, 12, 13, 16, 18):
+                # 6時から n_valid 時間分だけ晴れ（早朝・深夜が欠損）
+                hrs = [6 + i for i in range(n_valid) if 6 + i < 24]
+                om = {
+                    "daily": {
+                        "time": ["2026-12-31"],
+                        "temperature_2m_max_jma_seamless": [14.0],
+                        "temperature_2m_min_jma_seamless": [8.0],
+                        "precipitation_sum_jma_seamless": [60.0],
+                        "precipitation_probability_max_jma_seamless": [90.0],
+                        "weather_code_jma_seamless": [65],
+                    },
+                    "hourly": {
+                        "time": [f"2026-12-31T{h:02d}:00" for h in hrs],
+                        "temperature_2m_jma_seamless": [14.0] * len(hrs),
+                        "precipitation_jma_seamless": [0.0] * len(hrs),
+                        "precipitation_probability_jma_seamless": [0.0] * len(hrs),
+                        "weather_code_jma_seamless": [1] * len(hrs),
+                    },
+                }
+                with patch("forecaster.datetime.datetime", _FakeDT), \
+                     patch("forecaster._fetch_open_meteo_ensemble", return_value=om), \
+                     patch("forecaster._fetch_domestic_smap", return_value={}):
+                    res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+                self.assertEqual(
+                    res["overview"]["days"][0]["weather"],
+                    "大雨",
+                    f"Flipped to {res['overview']['days'][0]['weather']} at n_valid={n_valid}",
+                )
 
 
 if __name__ == "__main__":
