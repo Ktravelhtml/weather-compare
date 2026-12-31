@@ -288,6 +288,7 @@ def _summarize_day_weather_from_hourly(
         head = f"{first_ev['kind']}のち{head}"
 
     supplements: list[str] = []
+    seen_period_kinds: set[tuple[str, str]] = set()
     emitted_kinds_before: dict[str, int] = {}
     if is_two_phase:
         if am_dom in ("雨", "雪", "雷雨"):
@@ -297,9 +298,12 @@ def _summarize_day_weather_from_hourly(
 
     for ev in rest:
         k = ev["kind"]
+        tp = _time_prefix(ev["first_h"], ev["last_h"])
+        if (tp, k) in seen_period_kinds:
+            continue
+        seen_period_kinds.add((tp, k))
         # 「再び」は同じ種類の天気がより早い時間帯にすでに発生していた場合のみ使用
         is_recurrence = (k in emitted_kinds_before and ev["first_h"] > emitted_kinds_before[k])
-        tp = _time_prefix(ev["first_h"], ev["last_h"])
         if is_recurrence:
             label = f"{tp}再び{k}" if tp != "一時" else f"再び{k}"
         elif tp == "一時":
