@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,10 +88,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import app.sorakurabe.data.dirDegrees
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sorakurabe.data.Bundle
@@ -726,7 +729,11 @@ private fun TodayTab(
         item { SectionTitle("現在の観測") }
         item {
             ElevatedCard {
-                Source.entries.forEachIndexed { k, s ->
+                val activeDaySources = app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+            val r = results[s]
+            !(s == Source.SORAKURABE_AI && r is SourceResult.Failed && r.error == "DISABLED")
+        }
+        activeDaySources.forEachIndexed { k, s ->
                     if (k > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     ObservationRow(s, ok[s]?.current, results[s] is SourceResult.Failed)
                 }
@@ -858,7 +865,8 @@ private fun NowCard(
                 HorizontalDivider(color = cs.onPrimaryContainer.copy(alpha = 0.14f))
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Source.entries.forEach { s ->
+                    val visibleSources = app.sorakurabe.data.ACTIVE_SOURCES.filter { it != Source.SORAKURABE_AI || ok[it] != null }
+                    visibleSources.forEach { s ->
                         val d = ok[s]?.days?.firstOrNull()
                         Column(
                             Modifier
@@ -871,7 +879,15 @@ private fun NowCard(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 SourceMark(s, 6.dp)
                                 Spacer(Modifier.width(3.dp))
-                                Text(s.short, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(
+                                    s.short,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = if (s == Source.SORAKURABE_AI) androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp) else MaterialTheme.typography.labelSmall.fontSize
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                             Spacer(Modifier.height(2.dp))
                             if (d != null) {
@@ -967,7 +983,11 @@ private fun DaysContent(
             Spacer(Modifier.width(6.dp))
             day?.date?.let { Text("${it.md()}（${it.dow()}）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Source.entries.forEachIndexed { k, s ->
+        val activeDaySources = app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+            val r = results[s]
+            !(s == Source.SORAKURABE_AI && r is SourceResult.Failed && r.error == "DISABLED")
+        }
+        activeDaySources.forEachIndexed { k, s ->
             if (k > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
             val r = results[s]
             if (r is SourceResult.Failed) {
@@ -1225,7 +1245,7 @@ private fun ObservationRow(s: Source, c: Current?, failed: Boolean) {
 /* ---------------- 1時間ごと ---------------- */
 
 private val COL_W = 48.dp
-private val LABEL_W = 64.dp
+private val LABEL_W = 84.dp
 private val CHART_H = 104.dp
 private val ROW_H = 22.dp
 private val ICON_ROW_H = 36.dp
@@ -1251,13 +1271,23 @@ private fun HourlyContent(results: Map<Source, SourceResult<Hourly>>, onRetry: (
     val rows = { s: Source -> if (s == Source.WEATHERNEWS) 3 else 5 } // 降水・気温・（確率・湿度・）風
 
     Row(Modifier.padding(bottom = 10.dp)) {
+        val activeHrSources = app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+            val r = results[s]
+            !(s == Source.SORAKURABE_AI && r is SourceResult.Failed && r.error == "DISABLED")
+        }
         // 左の固定列（見出し）
         Column(Modifier.width(LABEL_W).padding(start = 12.dp)) {
             HeadLabel("日", 20.dp); HeadLabel("時", 26.dp)
-            Source.entries.forEach { s ->
+            activeHrSources.forEach { s ->
                 Row(Modifier.height(SRC_H), verticalAlignment = Alignment.CenterVertically) {
                     SourceMark(s, 7.dp); Spacer(Modifier.width(4.dp))
-                    Text(s.short, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text(
+                        s.short,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 if (results[s] is SourceResult.Failed) {
                     Spacer(Modifier.height(ICON_ROW_H + ROW_H * rows(s)))
@@ -1277,12 +1307,42 @@ private fun HourlyContent(results: Map<Source, SourceResult<Hourly>>, onRetry: (
         }
         // 横スクロールする時間軸（3サイト共通）
         Column(Modifier.horizontalScroll(hScroll).padding(end = 8.dp)) {
-            Row(Modifier.height(20.dp)) {
-                times.forEachIndexed { i, t ->
-                    Box(Modifier.width(COL_W), contentAlignment = Alignment.CenterStart) {
-                        if (i == 0 || t.hour == 0) Text(
-                            "${t.dayOfMonth}(${t.toLocalDate().dow()})", style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+            // 横スクロール連動のスティッキー日付行（ウェザーニュースのように左端に追従し、次の日付が来たら押し出す）
+            val density = LocalDensity.current
+            val colWPx = with(density) { COL_W.toPx() }
+            val dateLabelWPx = with(density) { 52.dp.toPx() }
+            val daySpans = remember(times) {
+                buildList {
+                    var idx = 0
+                    while (idx < times.size) {
+                        val d = times[idx].toLocalDate()
+                        var endIdx = idx + 1
+                        while (endIdx < times.size && times[endIdx].toLocalDate() == d) endIdx++
+                        add(Triple(d, idx, endIdx))
+                        idx = endIdx
+                    }
+                }
+            }
+            Box(Modifier.width(COL_W * times.size).height(20.dp)) {
+                daySpans.forEach { (d, startIdx, endIdx) ->
+                    val startPx = startIdx * colWPx
+                    val maxPx = (endIdx * colWPx - dateLabelWPx).coerceAtLeast(startPx)
+                    Box(
+                        Modifier
+                            .offset {
+                                val x = hScroll.value.toFloat().coerceIn(startPx, maxPx).roundToInt()
+                                IntOffset(x, 0)
+                            }
+                            .width(52.dp)
+                            .height(20.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            "${d.dayOfMonth}(${d.dow()})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1297,7 +1357,7 @@ private fun HourlyContent(results: Map<Source, SourceResult<Hourly>>, onRetry: (
                     }
                 }
             }
-            Source.entries.forEach { s ->
+            activeHrSources.forEach { s ->
                 val pts = bySource[s].orEmpty()
                 // サイト名の帯（色の細線）
                 Box(Modifier.height(SRC_H).width(COL_W * times.size), contentAlignment = Alignment.CenterStart) {
@@ -1461,12 +1521,22 @@ private fun WeeklyContent(results: Map<Source, SourceResult<List<WeekDay>>>, onR
     val rowsOf = { _: Source -> 3 } // 最高・最低・降水確率
 
     Row(Modifier.padding(bottom = 10.dp)) {
+        val activeWkSources = app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+            val r = results[s]
+            !(s == Source.SORAKURABE_AI && r is SourceResult.Failed && r.error == "DISABLED")
+        }
         Column(Modifier.width(LABEL_W).padding(start = 12.dp)) {
             HeadLabel("日", 20.dp); HeadLabel("曜", 22.dp)
-            Source.entries.forEach { s ->
+            activeWkSources.forEach { s ->
                 Row(Modifier.height(SRC_H), verticalAlignment = Alignment.CenterVertically) {
                     SourceMark(s, 7.dp); Spacer(Modifier.width(4.dp))
-                    Text(s.short, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text(
+                        s.short,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 if (results[s] is SourceResult.Failed) {
                     Spacer(Modifier.height(ICON_ROW_H + ROW_H * rowsOf(s)))
@@ -1506,7 +1576,7 @@ private fun WeeklyContent(results: Map<Source, SourceResult<List<WeekDay>>>, onR
                     }
                 }
             }
-            Source.entries.forEach { s ->
+            activeWkSources.forEach { s ->
                 val m = bySource[s].orEmpty()
                 Box(Modifier.height(SRC_H).width(WCOL_W * dates.size), contentAlignment = Alignment.CenterStart) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(wx.source(s).copy(alpha = 0.35f)))

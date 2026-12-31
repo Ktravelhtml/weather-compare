@@ -11,8 +11,16 @@ enum class Source(val label: String, val short: String, val color: Long) {
     WEATHERNEWS("ウェザーニュース", "WN", 0xFF00A0E9),
     YAHOO("Yahoo!天気", "Yahoo", 0xFFFF0033),
     TENKI("tenki.jp", "tenki", 0xFFF39800),
-    SORAKURABE_AI("ソラクラベAI", "AI", 0xFF7C3AED),
+    SORAKURABE_AI("ソラクラベAI", "ソラクラベAI", 0xFF7C3AED),
 }
+
+/** 個人利用版(PRIVATE_AI_FORECAST_ENABLED=true)は4ソース、一般公開版は国内3サイトのみ */
+val ACTIVE_SOURCES: List<Source>
+    get() = if (app.sorakurabe.BuildConfig.PRIVATE_AI_FORECAST_ENABLED) {
+        Source.entries
+    } else {
+        Source.entries.filter { it != Source.SORAKURABE_AI }
+    }
 
 data class City(
     val id: String,

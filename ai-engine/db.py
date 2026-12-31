@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS model_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_models_active ON model_versions(city_id, target, lead_days, is_active);
 
--- 独自AIが事前封印した予測値（アプリ応答・将来の答え合わせ両方で使用）
+-- 独自AIが事前封印した予測値（一度正式保存した予報は上書き不可・改ざん防止）
 CREATE TABLE IF NOT EXISTS ai_predictions (
     city_id TEXT NOT NULL,
     target_date TEXT NOT NULL,
@@ -116,6 +116,25 @@ CREATE TABLE IF NOT EXISTS ai_predictions (
     PRIMARY KEY (city_id, target_date, lead_days)
 );
 
+-- 再計算時の別履歴テーブル（正式封印済み ai_predictions は決して上書きしない）
+CREATE TABLE IF NOT EXISTS ai_prediction_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    city_id TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    lead_days INTEGER NOT NULL,
+    model_version_ids_json TEXT,
+    pred_tmax REAL,
+    pred_tmax_err REAL,
+    pred_tmin REAL,
+    pred_tmin_err REAL,
+    pred_rain_prob REAL,
+    confidence TEXT,
+    weights_json TEXT,
+    stage TEXT,
+    generated_at TEXT NOT NULL,
+    note TEXT
+);
+
 -- 実行ログ（運用監視用）
 CREATE TABLE IF NOT EXISTS job_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,10 +149,11 @@ CREATE TABLE IF NOT EXISTS job_runs (
 
 def init_db(db_path: str = DB_PATH) -> None:
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    with sqlite3.connect(db_path, timeout=30.0) as conn:
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    try:
         conn.executescript(SCHEMA_SQL)
         # 既存DBマイグレーション:
-        # 1) daily_scores に混在していた過去検証(ai_blendでai_predictionsに無い行)とbootstrap行を backtest_scores へ退避・分離
+        # daily_scores に混在していた過去検証(ai_blendでai_predictionsに無い行)とbootstrap行を backtest_scores へ退避・分離
         conn.execute(
             """
             INSERT OR IGNORE INTO backtest_scores
@@ -179,6 +199,8 @@ def init_db(db_path: str = DB_PATH) -> None:
             """
         )
         conn.commit()
+    finally:
+        conn.close()
 
 
 @contextmanager

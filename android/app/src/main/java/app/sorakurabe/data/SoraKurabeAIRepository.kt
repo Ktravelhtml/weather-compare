@@ -87,7 +87,6 @@ object SoraKurabeAIRepository {
             val url = String.format(Locale.US, "%s?lat=%.4f&lon=%.4f", BASE_URL, city.lat, city.lon)
             val jsonStr = download(url)
             val parsed = parse(jsonStr)
-            if (!parsed.enabled) error("独自AI予報は無効化されています")
             cache[key] = parsed
             parsed
         }
@@ -165,16 +164,17 @@ object SoraKurabeAIRepository {
                 val labels = buildList {
                     for (j in 0 until lArr.length()) add(lArr.optString(j))
                 }
+                val wx = if (d.isNull("weather")) "" else d.optString("weather", "")
                 add(
                     DayForecast(
                         label = d.optString("label", if (i == 0) "今日" else "明日"),
                         date = runCatching { LocalDate.parse(d.optString("date")) }.getOrNull(),
-                        weather = d.optString("weather", "くもり"),
+                        weather = wx,
                         high = d.optIntOrNull("high"),
                         low = d.optIntOrNull("low"),
                         precip = precip,
                         precipLabels = labels,
-                        wind = d.optString("wind").ifEmpty { null },
+                        wind = if (d.isNull("wind")) null else d.optString("wind").ifEmpty { null },
                     )
                 )
             }
@@ -192,15 +192,16 @@ object SoraKurabeAIRepository {
             for (i in 0 until ptsArr.length()) {
                 val p = ptsArr.getJSONObject(i)
                 val dt = runCatching { LocalDateTime.parse(p.optString("time")) }.getOrNull() ?: continue
+                val wx = if (p.isNull("weather")) "" else p.optString("weather", "")
                 add(
                     HourPoint(
                         time = dt,
-                        weather = p.optString("weather", "くもり"),
+                        weather = wx,
                         temp = p.optDoubleOrNull("temp"),
                         rainMm = p.optDoubleOrNull("rainMm"),
                         pop = p.optIntOrNull("pop"),
                         wind = p.optDoubleOrNull("wind"),
-                        windDir = p.optString("windDir").ifEmpty { null },
+                        windDir = if (p.isNull("windDir")) null else p.optString("windDir").ifEmpty { null },
                         humidity = p.optIntOrNull("humidity"),
                     )
                 )
@@ -218,10 +219,11 @@ object SoraKurabeAIRepository {
             for (i in 0 until wkArr.length()) {
                 val w = wkArr.getJSONObject(i)
                 val dt = runCatching { LocalDate.parse(w.optString("date")) }.getOrNull() ?: continue
+                val wx = if (w.isNull("weather")) "" else w.optString("weather", "")
                 add(
                     WeekDay(
                         date = dt,
-                        weather = w.optString("weather", "くもり"),
+                        weather = wx,
                         high = w.optIntOrNull("high"),
                         low = w.optIntOrNull("low"),
                         pop = w.optIntOrNull("pop"),

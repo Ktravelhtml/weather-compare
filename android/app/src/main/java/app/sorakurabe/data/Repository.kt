@@ -100,7 +100,7 @@ object WeatherRepository {
         parse: (Source, String, LocalDate) -> T,
     ): Bundle<T> = coroutineScope {
         val today = today()
-        val jobs = Source.entries.associateWith { s ->
+        val jobs = ACTIVE_SOURCES.associateWith { s ->
             async {
                 runCatching {
                     if (s == Source.SORAKURABE_AI) {
@@ -109,6 +109,7 @@ object WeatherRepository {
                         } catch (e: TimeoutCancellationException) {
                             error("タイムアウト")
                         }
+                        if (!payload.enabled) error("DISABLED")
                         val metaPage = PageCache.Page("", payload.fetchedAt, payload.cached)
                         metaPage to aiExtract(payload)
                     } else {

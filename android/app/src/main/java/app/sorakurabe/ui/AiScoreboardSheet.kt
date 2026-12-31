@@ -3,6 +3,7 @@
 package app.sorakurabe.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,41 +178,99 @@ fun AiScoreboardSheet(
                 }
             }
 
-            // 実運用成績 vs 過去検証（完全分離表示）
-            if (meta.scoreboard.liveRanking.isNotEmpty() || meta.scoreboard.backtestRanking.isNotEmpty() || meta.scoreboard.ranking.isNotEmpty()) {
-                HorizontalDivider(color = cs.outlineVariant)
-                val isLiveMode = meta.scoreboard.rankingMode == "live"
-                val rowsToShow = if (isLiveMode) meta.scoreboard.liveRanking else (meta.scoreboard.backtestRanking.ifEmpty { meta.scoreboard.ranking })
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Outlined.EmojiEvents, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
-                        Text(
-                            if (isLiveMode) {
-                                "実運用ガチ成績表（直近${meta.scoreboard.days}日・${meta.scoreboard.cityName}）"
-                            } else {
-                                "過去検証 成績表（30日ホールドアウト・${meta.scoreboard.cityName}）"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
+            // 実運用（国内3社＋世界4モデル＋ソラクラベAI 全8社比較） vs 過去30日検証（参考）のタブ切替
+            HorizontalDivider(color = cs.outlineVariant)
+            var showLiveTab by remember(meta.scoreboard) {
+                mutableStateOf(meta.scoreboard.liveRanking.isNotEmpty())
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.EmojiEvents, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                    Text(
+                        "ガチ成績表（${meta.scoreboard.cityName}・アメダス実測比較）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                // タブ切替（実運用 8社 vs 過去30日検証）
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surfaceContainerHighest)
+                        .padding(3.dp),
+                ) {
+                    listOf(
+                        true to "実運用・国内3社含む (${meta.scoreboard.liveSampleDays}日)",
+                        false to "過去30日検証（参考）",
+                    ).forEach { (isLive, label) ->
+                        val sel = showLiveTab == isLive
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (sel) aiColor else Color.Transparent)
+                                .clickable { showLiveTab = isLive }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) Color.White else cs.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    if (!isLiveMode) {
+                }
+
+                val rowsToShow = if (showLiveTab) {
+                    meta.scoreboard.liveRanking
+                } else {
+                    meta.scoreboard.backtestRanking.ifEmpty { meta.scoreboard.ranking }
+                }
+
+                Text(
+                    if (showLiveTab) {
+                        "※ ウェザーニュース・Yahoo!天気・tenki.jp・世界4モデル・ソラクラベAIを毎日0:30にアメダス実測でガチ採点した実運用成績です。"
+                    } else {
+                        "※ 未見の過去30日データによる参考検証です。国内3社は過去予報アーカイブが非公開のため、運用開始後の『実運用』タブに毎日蓄積されます。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+
+                if (rowsToShow.isEmpty()) {
+                    Surface(
+                        color = cs.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
-                            "※ 実運用での事前封印採点は現在 ${meta.scoreboard.liveSampleDays}日分蓄積中（7日到達で自動で実運用成績へ切替）。以下は未見の過去30日データによる参考検証です。",
-                            style = MaterialTheme.typography.labelSmall,
+                            "実運用の採点データを蓄積中です（毎日0:30 JSTに前日分の国内3社＋AIを自動採点します）。",
+                            Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
                     }
+                } else {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
-                        Text("モデル", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1.7f))
+                        Text("モデル / サイト", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1.7f))
                         Text("最高誤差", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
                         Text("最低誤差", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
                         Text("雨的中", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
                     }
                     rowsToShow.forEachIndexed { idx, row ->
                         val isAi = row.sourceId == "ai_blend"
+                        val isDomestic = row.sourceId in setOf("weathernews", "yahoo", "tenki")
                         Surface(
-                            color = if (isAi) aiColor.copy(alpha = 0.13f) else cs.surfaceContainerLow,
+                            color = when {
+                                isAi -> aiColor.copy(alpha = 0.14f)
+                                isDomestic -> cs.primaryContainer.copy(alpha = 0.45f)
+                                else -> cs.surfaceContainerLow
+                            },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -218,7 +281,7 @@ fun AiScoreboardSheet(
                                 Text(
                                     "${idx + 1}. ${row.label}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isAi) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = if (isAi || isDomestic) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isAi) aiColor else cs.onSurface,
                                     modifier = Modifier.weight(1.7f),
                                     maxLines = 1,

@@ -201,11 +201,11 @@ def _fetch_amedas_day(station_id: str, obs_date: datetime.date) -> dict | None:
     next_midnight = f"{next_ymd}000000"
     this_midnight = f"{ymd}000000"
 
-    temps = []
-    precip_1h = []
-    sun_1h = []
-    hum = []
-    pres = []
+    temps_by_ts: dict[str, float] = {}
+    precip_by_ts: dict[str, float] = {}
+    sun_by_ts: dict[str, float] = {}
+    hum_by_ts: dict[str, float] = {}
+    pres_by_ts: dict[str, float] = {}
 
     blocks = [(ymd, hh) for hh in ("00", "03", "06", "09", "12", "15", "18", "21")]
     blocks.append((next_ymd, "00"))
@@ -223,30 +223,49 @@ def _fetch_amedas_day(station_id: str, obs_date: datetime.date) -> dict | None:
                 continue
             t = row.get("temp")
             if isinstance(t, list) and t[0] is not None:
-                temps.append(float(t[0]))
-            # precipitation1h / sun1h は正時 (:00) のみ (01:00..24:00 のちょうど24時間)
+                temps_by_ts[ts] = float(t[0])
+            # precipitation1h / sun1h は正時 (:00) のみ (01:00..24:00 のちょうど24時間・重複除外)
             if ts[10:12] == "00":
                 p = row.get("precipitation1h")
                 if isinstance(p, list) and p[0] is not None:
-                    precip_1h.append(float(p[0]))
+                    precip_by_ts[ts] = float(p[0])
                 s = row.get("sun1h")
                 if isinstance(s, list) and s[0] is not None:
-                    sun_1h.append(float(s[0]))
+                    sun_by_ts[ts] = float(s[0])
             h = row.get("humidity")
             if isinstance(h, list) and h[0] is not None:
-                hum.append(float(h[0]))
+                hum_by_ts[ts] = float(h[0])
             pr = row.get("normalPressure")
             if isinstance(pr, list) and pr[0] is not None:
-                pres.append(float(pr[0]))
+                pres_by_ts[ts] = float(pr[0])
 
-    # 欠損チェック（完全欠損・著しい欠測の日は学習・採点から除外）
-    has_valid_temp = len(temps) >= 108     # 144点中 75%以上（18時間以上）
-    has_valid_precip = len(precip_1h) >= 20  # 24時間中 20時間以上
-    if not has_valid_temp and not has_valid_precip:
+    temps = list(temps_by_ts.values())
+    precip_1h = list(precip_by_ts.values())
+    sun_1h = list(sun_by_ts.values())
+    hum = list(hum_by_ts.values())
+    pres = list(pres_by_ts.values())
+
+    # 欠損チェック:
+    # - 気温: 144点中 75%以上（108件以上）で有効
+    # - 降水: 24時間すべて揃えば確定。欠測がある場合は「すでに合計1.0mm以上なら雨(1)確定、1.0mm未満なら欠測(None)で雨なしと断定しない」
+    has_valid_temp = len(temps) >= 108
+    has_full_precip = len(precip_1h) >= 24
+    raw_psum = round(sum(precip_1h), 1) if precip_1h else None
+
+    if has_full_precip and raw_psum is not None:
+        psum = raw_psum
+        rain_1mm = 1 if psum >= 1.0 else 0
+    elif raw_psum is not None and raw_psum >= 1.0:
+        # 欠測時間があってもすでに1mm以上降っているなら「雨あり」だけは確定（総降水量は過小になるため None）
+        psum = None
+        rain_1mm = 1
+    else:
+        psum = None
+        rain_1mm = None
+
+    if not has_valid_temp and rain_1mm is None:
         return None
 
-    psum = round(sum(precip_1h), 1) if has_valid_precip else None
-    rain_1mm = (1 if psum >= 1.0 else 0) if psum is not None else None
     return {
         "obs_tmax": round(max(temps), 1) if has_valid_temp else None,
         "obs_tmin": round(min(temps), 1) if has_valid_temp else None,
@@ -331,8 +350,28 @@ def _source_rain_prob_01(precip_prob, precip_mm) -> float | None:
     return None
 
 
+def _is_valid_sealed_timestamp(issued_at: str | None, target_date: str, lead_days: int) -> bool:
+    """事後予測・リーク混入を防ぐため、発表日時と予報対象日の整合性を厳密検証する。
+    - lead_days=1: 必ず対象日の前日以前(issued_date < target_date)に発表されていること
+    - lead_days=0: 対象日当日の午前(09:00 JST)以前または前日以前に発表されていること
+    """
+    if not issued_at or len(issued_at) < 10:
+        return False
+    issued_date = issued_at[:10]
+    if lead_days >= 1:
+        return issued_date < target_date
+    if issued_date < target_date:
+        return True
+    if issued_date == target_date:
+        hm = issued_at[11:16] if len(issued_at) >= 16 else "23:59"
+        return hm <= "09:00"
+    return False
+
+
 def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
-    """指定日のアメダス実測値を使って、全ソース＋独自AIを横並びで採点する。"""
+    """指定日のアメダス実測値を使って、全ソース＋独自AIを横並びで採点する。
+    ※ 重要: 事後予測（対象日以降に生成された予測）は実運用 daily_scores から厳格に除外する。
+    """
     obs_str = obs_date.isoformat()
     scored = 0
     with get_conn(db_path) as conn:
@@ -352,6 +391,8 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
                 (cid, obs_str),
             ).fetchall()
             for s in snaps:
+                if not s["is_bootstrap"] and not _is_valid_sealed_timestamp(s["issued_at"], obs_str, s["lead_days"]):
+                    continue
                 ae_max = round(abs(s["tmax"] - y_tmax), 3) if (s["tmax"] is not None and y_tmax is not None) else None
                 ae_min = round(abs(s["tmin"] - y_tmin), 3) if (s["tmin"] is not None and y_tmin is not None) else None
                 p = _source_rain_prob_01(s["precip_prob"], s["precip_mm"])
@@ -380,12 +421,16 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
                 )
                 scored += 1
 
-            # 2) 独自AI (ai_blend)
+            # 2) 独自AI (ai_blend) — 発表時刻・対象日・モデルバージョンを検証し、事後予測を除外
             preds = conn.execute(
                 "SELECT * FROM ai_predictions WHERE city_id = ? AND target_date = ?",
                 (cid, obs_str),
             ).fetchall()
             for pr in preds:
+                if not _is_valid_sealed_timestamp(pr["generated_at"], obs_str, pr["lead_days"]):
+                    continue
+                if not pr["model_version_ids_json"] or pr["model_version_ids_json"] == "{}":
+                    continue
                 ae_max = round(abs(pr["pred_tmax"] - y_tmax), 3) if (pr["pred_tmax"] is not None and y_tmax is not None) else None
                 ae_min = round(abs(pr["pred_tmin"] - y_tmin), 3) if (pr["pred_tmin"] is not None and y_tmin is not None) else None
                 p = (pr["pred_rain_prob"] / 100.0) if pr["pred_rain_prob"] is not None else None
@@ -578,12 +623,19 @@ def bootstrap_history(days: int = 365, city_ids: list[str] | None = None, db_pat
                             tmax = round(max(ts_list), 1)
                             tmin = round(min(ts_list), 1)
                             pmm = round(sum(ps_list), 1) if ps_list else None
+                            # is_bootstrap=1 の旧データのみ安全に更新（実運用 is_bootstrap=0 は絶対に上書きしない）
                             conn.execute(
                                 """
-                                INSERT OR IGNORE INTO forecast_snapshots
+                                INSERT INTO forecast_snapshots
                                 (city_id, target_date, lead_days, source_id, issued_at,
                                  tmax, tmin, precip_mm, is_bootstrap)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                                ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                                    issued_at=excluded.issued_at,
+                                    tmax=excluded.tmax,
+                                    tmin=excluded.tmin,
+                                    precip_mm=excluded.precip_mm
+                                WHERE forecast_snapshots.is_bootstrap = 1
                                 """,
                                 (cid, day_str, ld, model, f"{day_str}T00:00:00+09:00", tmax, tmin, pmm),
                             )

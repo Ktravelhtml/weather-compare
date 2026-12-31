@@ -50,15 +50,14 @@ def find_nearest_city(lat: float | None, lon: float | None, city_id: str | None 
     return best, round(_haversine_km(lat, lon, best["lat"], best["lon"]), 1)
 
 
-def _wmo_to_ja(code: int | None) -> str:
+def _wmo_to_ja_hourly(code: int | None) -> str | None:
+    """1時間天気用の単体天気（晴れ/くもり/雨/雪など。1時間枠で『晴時々曇』のような複合表現は出さない）"""
     if code is None:
-        return "くもり"
+        return None
     c = int(code)
-    if c == 0:
+    if c in (0, 1):
         return "晴れ"
-    if c in (1, 2):
-        return "晴時々曇"
-    if c == 3:
+    if c in (2, 3):
         return "くもり"
     if c in (45, 48):
         return "霧"
@@ -73,6 +72,91 @@ def _wmo_to_ja(code: int | None) -> str:
     if c in (95, 96, 99):
         return "雷雨"
     return "くもり"
+
+
+def _bucket_basic(ja: str | None) -> str | None:
+    if not ja:
+        return None
+    if "雷" in ja:
+        return "雨"
+    if "雪" in ja:
+        return "雪"
+    if "雨" in ja:
+        return "雨"
+    if "晴" in ja:
+        return "晴れ"
+    return "くもり"
+
+
+def _summarize_day_weather_from_hourly(day_hours: list[tuple[int, str, float]]) -> str | None:
+    """1日の時間別推移 [(hour, single_weather_ja, rain_mm), ...] から
+    『雨のち晴れ』『曇一時雨』『晴時々曇』など日本の天気予報らしい複合天気を生成する。
+    """
+    if not day_hours:
+        return None
+
+    # 日中〜夜(06..21時)を重視し、無ければ全日を使う
+    daytime = [(h, w, mm) for (h, w, mm) in day_hours if 6 <= h <= 21]
+    use = daytime if len(daytime) >= 4 else day_hours
+
+    am = [(h, w, mm) for (h, w, mm) in use if h < 12]
+    pm = [(h, w, mm) for (h, w, mm) in use if h >= 12]
+
+    def dominant(seg: list[tuple[int, str, float]]) -> str | None:
+        if not seg:
+            return None
+        counts: dict[str, float] = {}
+        rain_hrs = 0
+        snow_hrs = 0
+        for _, w, mm in seg:
+            b = _bucket_basic(w) or "くもり"
+            if b == "雪":
+                snow_hrs += 1
+            elif b == "雨" or mm >= 0.5:
+                rain_hrs += 1
+                b = "雨"
+            counts[b] = counts.get(b, 0.0) + 1.0
+        n = len(seg)
+        if snow_hrs >= max(2, n * 0.35):
+            return "雪"
+        if rain_hrs >= max(2, n * 0.40):
+            return "雨"
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+
+    am_dom = dominant(am)
+    pm_dom = dominant(pm)
+    all_dom = dominant(use)
+
+    total_rain_hrs = sum(1 for _, w, mm in use if (_bucket_basic(w) == "雨" or mm >= 0.5))
+    total_snow_hrs = sum(1 for _, w, mm in use if _bucket_basic(w) == "雪")
+    total_sun_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "晴れ")
+    total_cloud_hrs = sum(1 for _, w, _ in use if _bucket_basic(w) == "くもり")
+    n_use = len(use)
+
+    # 前半と後半で明確に天気が変わる場合 → 「〇〇のち△△」
+    if am_dom and pm_dom and am_dom != pm_dom:
+        return f"{am_dom}のち{pm_dom}"
+
+    base = am_dom or pm_dom or all_dom
+    if not base:
+        return None
+
+    # 一時的な雨/雪（1〜3時間程度）
+    if base in ("晴れ", "くもり"):
+        if total_snow_hrs >= 1:
+            return f"{base}一時雪"
+        if total_rain_hrs >= 1:
+            return f"{base}一時雨"
+        if base == "晴れ" and total_cloud_hrs >= max(2, n_use * 0.25):
+            return "晴時々曇"
+        if base == "くもり" and total_sun_hrs >= max(2, n_use * 0.25):
+            return "曇時々晴"
+    elif base == "雨":
+        if total_rain_hrs <= max(3, int(n_use * 0.35)):
+            return "曇時々雨"
+        if total_sun_hrs >= 3:
+            return "雨時々晴"
+    return base
 
 
 def _deg_to_dir16(deg: float | None) -> str | None:
@@ -113,10 +197,7 @@ def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
 
 
 def _fetch_domestic_smap(city_id: str, today: datetime.date) -> dict[str, dict]:
-    """国内3社（weathernews / yahoo / tenki）の当日・翌日予報を weather-compare から取得し、
-    date_str -> {source_id: {tmax, tmin, precip_prob, weather_code}} 形式で返す。
-    ※ V2/V3 でリアルタイムの国内3社予報を AI 予測に直接入力するために使用。
-    """
+    """国内3社（weathernews / yahoo / tenki）の当日・翌日予報を weather-compare から取得。"""
     now = time.time()
     with _cache_lock:
         hit = _dom_cache.get(city_id)
@@ -186,21 +267,32 @@ def _weighted_circular_deg(vals: dict[str, float], weights: dict[str, float]) ->
     return (math.degrees(math.atan2(sx, sy)) + 360.0) % 360.0
 
 
-def _weighted_weather_ja(codes: dict[str, int], weights: dict[str, float], rain_mm: float = 0.0, pop: int = 0) -> str:
+def _weighted_weather_hourly_ja(codes: dict[str, int], weights: dict[str, float], rain_mm: float | None = None) -> str | None:
+    """1時間天気用の単体天気を決定。全モデル欠損なら None を返す（くもりを捏造しない）。"""
+    if not codes and rain_mm is None:
+        return None
     if not codes:
-        return "雨" if rain_mm >= 0.5 else "くもり"
+        if rain_mm is not None and rain_mm >= 3.0:
+            return "大雨"
+        if rain_mm is not None and rain_mm >= 0.5:
+            return "雨"
+        return None
+
     bucket_w: dict[str, float] = {}
     for k, c in codes.items():
-        ja = _wmo_to_ja(c)
+        ja = _wmo_to_ja_hourly(c)
+        if not ja:
+            continue
         w = max(0.05, float(weights.get(k, 0.25)))
         bucket_w[ja] = bucket_w.get(ja, 0.0) + w
+    if not bucket_w:
+        return None
     best = max(bucket_w.items(), key=lambda kv: kv[1])[0]
-    if rain_mm >= 3.0 and "雨" not in best and "雪" not in best:
-        return "大雨"
-    if rain_mm >= 0.5 and "雨" not in best and "雪" not in best:
-        return "雨"
-    if pop >= 60 and best == "晴れ":
-        return "晴時々雨"
+    if rain_mm is not None:
+        if rain_mm >= 3.0 and "雨" not in best and "雪" not in best:
+            return "大雨"
+        if rain_mm >= 0.5 and "雨" not in best and "雪" not in best:
+            return "雨"
     return best
 
 
@@ -230,18 +322,31 @@ def _load_active_models(conn, city_id: str) -> dict[tuple[int, str], dict]:
     return out
 
 
-def _query_ranking(conn, table: str, city_id: str, lead_days: int, since: str) -> list[dict]:
-    rows = conn.execute(
-        f"""
-        SELECT source_id, COUNT(*) as n_days,
-               AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
-               AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
-        FROM {table}
-        WHERE city_id = ? AND lead_days = ? AND target_date >= ?
-        GROUP BY source_id
-        """,
-        (city_id, lead_days, since),
-    ).fetchall()
+def _query_ranking(conn, table: str, city_id: str, lead_days: int | None, since: str) -> list[dict]:
+    if lead_days is None:
+        rows = conn.execute(
+            f"""
+            SELECT source_id, COUNT(*) as n_days,
+                   AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
+                   AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
+            FROM {table}
+            WHERE city_id = ? AND target_date >= ?
+            GROUP BY source_id
+            """,
+            (city_id, since),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT source_id, COUNT(*) as n_days,
+                   AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
+                   AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
+            FROM {table}
+            WHERE city_id = ? AND lead_days = ? AND target_date >= ?
+            GROUP BY source_id
+            """,
+            (city_id, lead_days, since),
+        ).fetchall()
     ranking = []
     for r in rows:
         sid = r["source_id"]
@@ -254,7 +359,6 @@ def _query_ranking(conn, table: str, city_id: str, lead_days: int, since: str) -
             "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
             "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
         })
-    # 0.00℃ が不利にならないよう明示的に None 判定でソート
     ranking.sort(key=lambda x: (x["maeTmax"] is None, 99.0 if x["maeTmax"] is None else x["maeTmax"]))
     return ranking
 
@@ -266,25 +370,54 @@ def _pick_arr(container: dict, prefix: str, model: str):
     return arr or []
 
 
-def _combine_6h_pop(hourly_pops: list[float]) -> int:
-    """6時間内の1時間ごと確率から、極端な過大・過小を避けた6時間降水確率(10%刻み)を算出。"""
-    if not hourly_pops:
-        return 0
-    max_p = max(hourly_pops)
-    # 1時間ごと確率は時間相関が強いため、完全独立和(1 - prod(1-p))とmaxの穏当ブレンド
-    p_none = 1.0
-    for p in hourly_pops:
-        p_none *= (1.0 - max(0.0, min(1.0, p / 100.0)) * 0.45)
-    corr_union = (1.0 - p_none) * 100.0
-    val = max(max_p, min(100.0, corr_union))
-    return int(round(max(0.0, min(100.0, val)) / 10.0) * 10)
+def _calibrate_6h_blocks_to_daily(
+    raw_blocks: list[list[float]],
+    daily_pop: int | None,
+    is_today: bool,
+    cur_block: int,
+) -> list[int | None]:
+    """日別AI降水確率と6時間ブロック確率を整合させる。
+    - 全ブロック欠損または daily_pop is None の場合は None のまま返す（0%を捏造しない）
+    - 有効な6時間ブロックの最大値が日別降水確率と大きく矛盾しないよう比率を保って較正し、
+      max(6h_blocks) <= daily_pop を保証する。
+    """
+    raw_vals: list[float | None] = []
+    for bi in range(4):
+        if is_today and bi < cur_block:
+            raw_vals.append(None)
+        elif raw_blocks[bi]:
+            raw_vals.append(max(raw_blocks[bi]))
+        else:
+            raw_vals.append(None)
+
+    valid_vals = [v for v in raw_vals if v is not None]
+    if not valid_vals:
+        if daily_pop is None:
+            return [None, None, None, None]
+        return [None if (is_today and bi < cur_block) else daily_pop for bi in range(4)]
+
+    if daily_pop is None:
+        return [None if v is None else int(round(max(0.0, min(100.0, v)) / 10.0) * 10) for v in raw_vals]
+
+    max_raw = max(valid_vals)
+    out: list[int | None] = []
+    for v in raw_vals:
+        if v is None:
+            out.append(None)
+            continue
+        if max_raw > 0:
+            # 時間帯の相対形状（どの時間帯が一番降りやすいか）を保ちつつ、日別AI確率へ較正
+            scaled = v * (float(daily_pop) / max_raw)
+        else:
+            scaled = float(daily_pop) if daily_pop > 0 else 0.0
+        rounded = int(round(max(0.0, min(float(daily_pop), scaled)) / 10.0) * 10)
+        out.append(rounded)
+    return out
 
 
 def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = None, db_path: str = DB_PATH) -> dict:
     """任意の日本の緯度経度に対して、最寄り学習都市のActiveモデルと重みを使い
     4社目（SoraKurabe Blend AI）の overview / hourly(48h) / weekly(10d) / scoreboard を一括生成する。
-    ※ 採点用(trainer.py)と完全同一の predict_day_from_smap() を使用し、
-       最寄り学習都市圏(50km以内)では国内3社のリアルタイム予報も直接入力する。
     """
     nearest, dist_km = find_nearest_city(lat, lon, city_id)
     use_lat = float(lat) if lat is not None else float(nearest["lat"])
@@ -299,13 +432,15 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
     hourly_raw = om.get("hourly") or {}
     daily_raw = om.get("daily") or {}
 
-    # 学習都市圏内(50km以内)は国内3社の最新予報も取得して V2/V3 入力に統合
     domestic_by_date = _fetch_domestic_smap(nearest["id"], today_date) if dist_km <= 50.0 else {}
 
     with get_conn(db_path) as conn:
         models = _load_active_models(conn, nearest["id"])
         since = (today_date - datetime.timedelta(days=30)).isoformat()
-        live_ranking = _query_ranking(conn, "daily_scores", nearest["id"], 1, since)
+        # 実運用成績: まず翌日予報(lead=1)を参照し、無ければ当日+翌日合算(lead=None)を表示して国内3社も初日から比較可能に
+        live_ranking_lead1 = _query_ranking(conn, "daily_scores", nearest["id"], 1, since)
+        live_ranking_all = _query_ranking(conn, "daily_scores", nearest["id"], None, since)
+        live_ranking = live_ranking_lead1 if live_ranking_lead1 else live_ranking_all
         backtest_ranking = _query_ranking(conn, "backtest_scores", nearest["id"], 1, since)
         obs_count = conn.execute(
             "SELECT COUNT(*) FROM amedas_observations WHERE city_id = ?", (nearest["id"],)
@@ -315,11 +450,10 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             (nearest["id"],),
         ).fetchone()[0]
         live_ai_days = conn.execute(
-            "SELECT COUNT(*) FROM daily_scores WHERE city_id = ? AND lead_days = 1 AND source_id = 'ai_blend' AND target_date >= ?",
+            "SELECT COUNT(DISTINCT target_date) FROM daily_scores WHERE city_id = ? AND source_id = 'ai_blend' AND target_date >= ?",
             (nearest["id"], since),
         ).fetchone()[0]
 
-    # 代表重み・学習サンプル数
     m0_by_t = {t: models.get((0, t)) or models.get((1, t)) for t in ("tmax", "tmin", "rain")}
     m1_by_t = {t: models.get((1, t)) or models.get((0, t)) for t in ("tmax", "tmin", "rain")}
 
@@ -334,13 +468,12 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
     stage = (m0_tmax or {}).get("stage", "v1")
     train_samples = int((m0_tmax or {}).get("trainSamples") or 0)
 
-    # 1) Daily（今日・明日 + 週間最大10日）を共通関数 predict_day_from_smap() で構築
+    # 1) Daily（今日・明日 + 週間最大10日）の数値予測・バイアス算出
     d_dates = daily_raw.get("time") or []
-    weekly_out = []
     daily_bias_by_date: dict[str, float] = {}
-    overview_days = []
+    daily_info: dict[str, dict] = {}
     today_spread = None
-    today_confidence = "medium"
+    today_confidence = "low"
     today_tmax_err = None
     today_tmin_err = None
 
@@ -379,16 +512,43 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             if wd is not None:
                 wd_vals[gm] = wd
 
-            smap[gm] = {"tmax": tmax, "tmin": tmin, "precip_mm": pmm, "precip_prob": pop}
+            if any(v is not None for v in (tmax, tmin, pmm, pop)):
+                smap[gm] = {"tmax": tmax, "tmin": tmin, "precip_mm": pmm, "precip_prob": pop}
 
-        # 国内3社のリアルタイム予報をマージ（今日・明日）
         if d_str in domestic_by_date:
             for src_id, dvals in domestic_by_date[d_str].items():
-                smap[src_id] = dvals
+                if any(dvals.get(k) is not None for k in ("tmax", "tmin", "precip_prob")):
+                    smap[src_id] = dvals
+
+        has_any_data = bool(tmax_vals or tmin_vals or pmm_vals or pop_vals or wcode_vals or smap)
+        if not has_any_data:
+            # S3: 全モデル欠損時は「くもり・0%」を絶対に捏造せず欠損(None)を返す
+            daily_bias_by_date[d_str] = 0.0
+            daily_info[d_str] = {
+                "dataAvailable": False,
+                "weather": None,
+                "high": None,
+                "low": None,
+                "highExact": None,
+                "lowExact": None,
+                "highErr": None,
+                "lowErr": None,
+                "rainProb": None,
+                "rainProbExact": None,
+                "wind": None,
+                "confidence": "low",
+                "spread_tmax": None,
+            }
+            if d_str == today_str:
+                today_confidence = "low"
+                today_spread = None
+                today_tmax_err = None
+                today_tmin_err = None
+            continue
 
         raw_tmax = _weighted_avg(tmax_vals, w_tmax)
         raw_tmin = _weighted_avg(tmin_vals, w_tmin)
-        raw_pmm = _weighted_avg(pmm_vals, w_rain) or 0.0
+        raw_pmm = _weighted_avg(pmm_vals, w_rain)
         raw_pop = _weighted_avg(pop_vals, w_rain)
 
         try:
@@ -397,68 +557,59 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             lead_i = 1
         use_models = m0_by_t if lead_i <= 0 else m1_by_t
 
-        # 採点用と完全同一の予測コアを呼び出す（再合成や独自計算のズレを排除）
         pred_res = predict_day_from_smap(use_models, smap, d_str, lead_days=max(0, lead_i), dist_km=dist_km)
         final_tmax = pred_res["tmax"] if pred_res["tmax"] is not None else raw_tmax
         final_tmin = pred_res["tmin"] if pred_res["tmin"] is not None else raw_tmin
         if final_tmax is not None and final_tmin is not None and final_tmin > final_tmax:
             final_tmin = final_tmax
 
-        # 降水確率: 学習済みAIの較正結果をそのまま使用（モデル未学習時のみ raw_pop へフォールバック）
         if pred_res["rain_prob"] is not None:
             final_pop_exact = int(round(pred_res["rain_prob"]))
             final_pop = int(round(max(0.0, min(100.0, pred_res["rain_prob"])) / 10.0) * 10)
         elif raw_pop is not None:
             final_pop_exact = int(round(raw_pop))
             final_pop = int(round(max(0.0, min(100.0, raw_pop)) / 10.0) * 10)
-        else:
+        elif raw_pmm is not None:
             est = min(90.0, raw_pmm * 25.0)
             final_pop_exact = int(round(est))
             final_pop = int(round(est / 10.0) * 10)
+        else:
+            final_pop_exact = None
+            final_pop = None
 
         if raw_tmax is not None and final_tmax is not None and raw_tmin is not None and final_tmin is not None:
             daily_bias_by_date[d_str] = 0.5 * ((final_tmax - raw_tmax) + (final_tmin - raw_tmin))
         else:
             daily_bias_by_date[d_str] = 0.0
 
-        wx_ja = _weighted_weather_ja(wcode_vals, w_rain, rain_mm=raw_pmm, pop=final_pop)
+        fallback_wx = _weighted_weather_hourly_ja(wcode_vals, w_rain, rain_mm=raw_pmm)
+        wd_avg = _weighted_circular_deg(wd_vals, w_temp)
+        ws_avg = _weighted_avg(ws_vals, w_temp)
+        wind_str = f"{_deg_to_dir16(wd_avg) or ''} {ws_avg:.1f}m/s".strip() if ws_avg is not None else None
 
-        if d_str >= today_str:
-            weekly_out.append({
-                "date": d_str,
-                "weather": wx_ja,
-                "high": int(round(final_tmax)) if final_tmax is not None else None,
-                "low": int(round(final_tmin)) if final_tmin is not None else None,
-                "pop": final_pop,
-            })
+        daily_info[d_str] = {
+            "dataAvailable": True,
+            "weather": fallback_wx,
+            "high": int(round(final_tmax)) if final_tmax is not None else None,
+            "low": int(round(final_tmin)) if final_tmin is not None else None,
+            "highExact": round(final_tmax, 1) if final_tmax is not None else None,
+            "lowExact": round(final_tmin, 1) if final_tmin is not None else None,
+            "highErr": pred_res["tmax_err"],
+            "lowErr": pred_res["tmin_err"],
+            "rainProb": final_pop,
+            "rainProbExact": final_pop_exact,
+            "wind": wind_str,
+            "confidence": pred_res["confidence"],
+            "spread_tmax": pred_res["spread_tmax"],
+        }
 
-        if d_str in (today_str, tomorrow_str):
-            if d_str == today_str:
-                today_spread = pred_res["spread_tmax"]
-                today_confidence = pred_res["confidence"]
-                today_tmax_err = pred_res["tmax_err"]
-                today_tmin_err = pred_res["tmin_err"]
-            wd_avg = _weighted_circular_deg(wd_vals, w_temp)
-            ws_avg = _weighted_avg(ws_vals, w_temp)
-            wind_str = f"{_deg_to_dir16(wd_avg) or ''} {ws_avg:.1f}m/s".strip() if ws_avg is not None else None
-            overview_days.append({
-                "label": "今日" if d_str == today_str else "明日",
-                "date": d_str,
-                "weather": wx_ja,
-                "high": int(round(final_tmax)) if final_tmax is not None else None,
-                "low": int(round(final_tmin)) if final_tmin is not None else None,
-                "highExact": round(final_tmax, 1) if final_tmax is not None else None,
-                "lowExact": round(final_tmin, 1) if final_tmin is not None else None,
-                "highErr": pred_res["tmax_err"],
-                "lowErr": pred_res["tmin_err"],
-                "rainProb": final_pop,
-                "rainProbExact": final_pop_exact,
-                "precip": [None, None, None, None],
-                "precipLabels": ["00-06", "06-12", "12-18", "18-24"],
-                "wind": wind_str,
-            })
+        if d_str == today_str:
+            today_spread = pred_res["spread_tmax"]
+            today_confidence = pred_res["confidence"]
+            today_tmax_err = pred_res["tmax_err"]
+            today_tmin_err = pred_res["tmin_err"]
 
-    # 2) Hourly（現在時刻から48時間分 + 6時間ブロック降水確率集計 + 現在値）
+    # 2) Hourly（10日分すべて解析して日別複合天気＆6時間確率に活用、アプリ出力は現在から48時間）
     h_times = hourly_raw.get("time") or []
     now_hour_str = now_jst.strftime("%Y-%m-%dT%H:00")
     hourly_out = []
@@ -467,6 +618,7 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
         today_str: [[], [], [], []],
         tomorrow_str: [[], [], [], []],
     }
+    day_hours_map: dict[str, list[tuple[int, str, float]]] = {}
 
     for i, ts in enumerate(h_times):
         d_str = ts[:10]
@@ -488,21 +640,29 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 if i < len(arr) and arr[i] is not None:
                     dest[gm] = cast(arr[i])
 
+        if not (t_vals or pmm_vals or pop_vals or wc_vals):
+            continue
+
         raw_t = _weighted_avg(t_vals, w_temp)
         bias = daily_bias_by_date.get(d_str, 0.0)
         cal_t = round(raw_t + bias, 1) if raw_t is not None else None
-        cal_mm = round(max(0.0, _weighted_avg(pmm_vals, w_rain) or 0.0), 1)
-        raw_pop = _weighted_avg(pop_vals, w_rain)
-        if raw_pop is None:
-            raw_pop = min(90.0, cal_mm * 35.0) if cal_mm >= 0.1 else 0.0
-        cal_pop = int(round(max(0.0, min(100.0, raw_pop)) / 10.0) * 10)
+        raw_pmm_h = _weighted_avg(pmm_vals, w_rain)
+        cal_mm = round(max(0.0, raw_pmm_h), 1) if raw_pmm_h is not None else None
+        raw_pop_h = _weighted_avg(pop_vals, w_rain)
+        if raw_pop_h is None and cal_mm is not None:
+            raw_pop_h = min(90.0, cal_mm * 35.0) if cal_mm >= 0.1 else 0.0
+        cal_pop = int(round(max(0.0, min(100.0, raw_pop_h)) / 10.0) * 10) if raw_pop_h is not None else None
         cal_ws = round(_weighted_avg(ws_vals, w_temp), 1) if ws_vals else None
         cal_wd = _deg_to_dir16(_weighted_circular_deg(wd_vals, w_temp))
         cal_hum = int(round(_weighted_avg(hum_vals, w_temp))) if hum_vals else None
         cal_pres = round(_weighted_avg(pres_vals, w_temp), 1) if pres_vals else None
-        wx_ja = _weighted_weather_ja(wc_vals, w_rain, rain_mm=cal_mm, pop=cal_pop)
 
-        if d_str in block_pops:
+        # 1時間天気は必ず単体天気（晴れ/くもり/雨/雪など）
+        wx_hourly = _weighted_weather_hourly_ja(wc_vals, w_rain, rain_mm=cal_mm)
+        if wx_hourly:
+            day_hours_map.setdefault(d_str, []).append((hh, wx_hourly, cal_mm or 0.0))
+
+        if d_str in block_pops and cal_pop is not None:
             b_idx = min(3, hh // 6)
             block_pops[d_str][b_idx].append(float(cal_pop))
 
@@ -512,13 +672,13 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "humidity": float(cal_hum) if cal_hum is not None else None,
                 "pressure": cal_pres,
                 "wind": cal_ws,
-                "weather": wx_ja,
+                "weather": wx_hourly,
             }
 
         if ts >= now_hour_str and len(hourly_out) < 48:
             hourly_out.append({
                 "time": ts,
-                "weather": wx_ja,
+                "weather": wx_hourly,
                 "temp": cal_t,
                 "rainMm": cal_mm,
                 "pop": cal_pop,
@@ -527,19 +687,55 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "humidity": cal_hum,
             })
 
+    # 3) 今日明日 + 週間10日を組み立て（時間別推移から複合天気を生成＆6時間確率を日別確率に整合較正）
     cur_block = min(3, now_jst.hour // 6)
-    for od in overview_days:
-        d_str = od["date"]
-        blocks = block_pops.get(d_str) or [[], [], [], []]
-        out_p = []
-        for bi in range(4):
-            if d_str == today_str and bi < cur_block:
-                out_p.append(None)
-            elif blocks[bi]:
-                out_p.append(_combine_6h_pop(blocks[bi]))
-            else:
-                out_p.append(od["rainProb"])
-        od["precip"] = out_p
+    weekly_out = []
+    overview_days = []
+
+    for d_str in d_dates:
+        info = daily_info.get(d_str)
+        if not info:
+            continue
+
+        # 時間別推移から「雨のち晴れ」「曇一時雨」「晴時々曇」などの自然な日別天気を生成
+        compound_wx = _summarize_day_weather_from_hourly(day_hours_map.get(d_str) or [])
+        day_wx = compound_wx or info["weather"]
+
+        if d_str >= today_str:
+            weekly_out.append({
+                "date": d_str,
+                "weather": day_wx,
+                "high": info["high"],
+                "low": info["low"],
+                "pop": info["rainProb"],
+                "dataAvailable": info["dataAvailable"],
+            })
+
+        if d_str in (today_str, tomorrow_str):
+            blocks = block_pops.get(d_str) or [[], [], [], []]
+            cal_precip = _calibrate_6h_blocks_to_daily(
+                blocks,
+                info["rainProb"],
+                is_today=(d_str == today_str),
+                cur_block=cur_block,
+            )
+            overview_days.append({
+                "label": "今日" if d_str == today_str else "明日",
+                "date": d_str,
+                "weather": day_wx,
+                "high": info["high"],
+                "low": info["low"],
+                "highExact": info["highExact"],
+                "lowExact": info["lowExact"],
+                "highErr": info["highErr"],
+                "lowErr": info["lowErr"],
+                "rainProb": info["rainProb"],
+                "rainProbExact": info["rainProbExact"],
+                "precip": cal_precip,
+                "precipLabels": ["00-06", "06-12", "12-18", "18-24"],
+                "wind": info["wind"],
+                "dataAvailable": info["dataAvailable"],
+            })
 
     active_summary = []
     for (ld, tgt), m in sorted(models.items()):
@@ -555,7 +751,6 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "weights": m["weights"],
         })
 
-    # 実運用成績が7日以上貯まったら live を主表示、それまでは backtest を参考表示として明確に区別
     ranking_mode = "live" if live_ai_days >= 7 else "backtest"
     primary_ranking = live_ranking if ranking_mode == "live" else backtest_ranking
 
@@ -583,12 +778,12 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "rain": w_rain,
         },
         "overview": {
-            "location": f"SoraKurabe AI ({nearest['name']}モデル {stage})",
+            "location": f"ソラクラベAI ({nearest['name']}モデル {stage})",
             "current": current_out,
             "days": overview_days,
         },
         "hourly": {
-            "location": f"SoraKurabe AI ({nearest['name']}モデル {stage})",
+            "location": f"ソラクラベAI ({nearest['name']}モデル {stage})",
             "stepHours": 1,
             "points": hourly_out,
         },

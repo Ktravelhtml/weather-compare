@@ -2,20 +2,35 @@ import datetime
 import os
 import tempfile
 import unittest
+import warnings
 from unittest.mock import patch
 
 import numpy as np
 
 from app import _has_job_errors, _query_score_table
-from collector import _fetch_amedas_day
-from config import ALL_SOURCES, GLOBAL_MODELS
+from collector import _fetch_amedas_day, _is_valid_sealed_timestamp, bootstrap_history, score_date
+from config import ALL_SOURCES, CITIES, GLOBAL_MODELS
 from db import get_conn, init_db
-from trainer import _build_features_for_record, compute_confidence, predict_day_from_smap, train_all_cities
+from forecaster import (
+    _calibrate_6h_blocks_to_daily,
+    _summarize_day_weather_from_hourly,
+    _wmo_to_ja_hourly,
+    build_ai_full,
+)
+from trainer import (
+    _build_features_for_record,
+    compute_confidence,
+    generate_predictions,
+    predict_day_from_smap,
+    train_all_cities,
+)
 
 
 class TestAstraAuditFixes(unittest.TestCase):
+    # --- 既存5件の回帰テスト維持 ---
+
     def test_s4_rain_feature_no_train_serve_skew(self):
-        """重要度S: 世界4モデルは precip_prob の有無で降水特徴量が変わらないこと（学習時と予測時の意味統一）"""
+        """重要度S: 世界4モデルは precip_prob の有無で降水特徴量が変わらないこと"""
         smap_train = {m: {"precip_mm": 1.0} for m in GLOBAL_MODELS}
         smap_live = {m: {"precip_mm": 1.0, "precip_prob": 80.0} for m in GLOBAL_MODELS}
 
@@ -26,60 +41,59 @@ class TestAstraAuditFixes(unittest.TestCase):
         self.assertTrue(np.allclose(x_tr, x_lv), f"Train/serve skew detected: {x_tr} vs {x_lv}")
         self.assertAlmostEqual(p_tr["jma_seamless"], np.log1p(1.0) / np.log1p(25.0), places=5)
 
-        # 国内3社は precip_prob / 100.0 を専用スロットで使う
         smap_v2 = dict(smap_live)
         smap_v2["weathernews"] = {"precip_prob": 70.0}
         smap_v2["yahoo"] = {"precip_prob": 60.0}
         smap_v2["tenki"] = {"precip_prob": 80.0}
-        x_v2, p_v2 = _build_features_for_record(smap_v2, "2026-12-30", "rain", ALL_SOURCES)
+        _, p_v2 = _build_features_for_record(smap_v2, "2026-12-30", "rain", ALL_SOURCES)
         self.assertAlmostEqual(p_v2["weathernews"], 0.70, places=5)
         self.assertAlmostEqual(p_v2["jma_seamless"], np.log1p(1.0) / np.log1p(25.0), places=5)
 
     def test_a1_amedas_missing_data_guard(self):
-        """重要度A: 気温1件・降水0件の欠測データは拒否(None)され、「雨なし0mm」と誤記録されないこと"""
-        fake_block = {
-            "20261230120000": {"temp": [11.0, 0]},  # 気温1件のみ・降水キーなし
-        }
+        """重要度A(A4): 気温1件・降水0件は拒否。4時間欠測かつ1mm未満は「雨なし」と断定せず None にすること"""
+        fake_block = {"20261230120000": {"temp": [11.0, 0]}}
         with patch("collector._get_json", return_value=fake_block):
             res = _fetch_amedas_day("62051", datetime.date(2026, 12, 30))
-        self.assertIsNone(res, "1-sample missing observation must be rejected")
+        self.assertIsNone(res)
 
-        # 気温は十分(120件)だが降水が欠測(5時間のみ)の場合: 気温は有効、降水は None
-        partial_block = {}
-        for hh in range(20):
+        # 20時間すべて0mm・4時間欠測 → 1mm未満なので rain_1mm は None（雨なしと断定しない！）
+        block_20h_dry = {}
+        for hh in range(1, 21):
             for mm in (0, 10, 20, 30, 40, 50):
-                if hh == 0 and mm == 0:
-                    continue
                 ts = f"20261230{hh:02d}{mm:02d}00"
-                row = {"temp": [10.0 + hh * 0.2, 0]}
-                if mm == 0 and hh <= 5:
+                row = {"temp": [12.0, 0]}
+                if mm == 0:
                     row["precipitation1h"] = [0.0, 0]
-                partial_block[ts] = row
-        with patch("collector._get_json", side_effect=lambda url, timeout=12: partial_block if "_00.json" in url else {}):
+                block_20h_dry[ts] = row
+        with patch("collector._get_json", side_effect=lambda url, timeout=12: block_20h_dry if "_00.json" in url else {}):
             res2 = _fetch_amedas_day("62051", datetime.date(2026, 12, 30))
         self.assertIsNotNone(res2)
         self.assertIsNotNone(res2["obs_tmax"])
         self.assertIsNone(res2["obs_precip_sum"])
         self.assertIsNone(res2["obs_rain_1mm"])
 
+        # 20時間しか無いが合計2.5mm降っている → 雨あり(1)だけは確定、総降水量は不完全なので None
+        block_20h_wet = dict(block_20h_dry)
+        block_20h_wet["20261230100000"] = {"temp": [12.0, 0], "precipitation1h": [2.5, 0]}
+        with patch("collector._get_json", side_effect=lambda url, timeout=12: block_20h_wet if "_00.json" in url else {}):
+            res3 = _fetch_amedas_day("62051", datetime.date(2026, 12, 30))
+        self.assertEqual(res3["obs_rain_1mm"], 1)
+        self.assertIsNone(res3["obs_precip_sum"])
+
     def test_a2_confidence_low_and_rain_spread(self):
-        """重要度A: 極端な気温差(0,10,20,30℃)および雨予報の割れで信頼度が low になること"""
+        """重要度A: 極端な気温差・雨予報割れ・有効モデル2件以下で low になること"""
         extreme_spread = float(np.std([0.0, 10.0, 20.0, 30.0]))
         self.assertEqual(compute_confidence(extreme_spread, 5.0, 4), "low")
-        # 気温一致でも雨予報が割れていれば low
         self.assertEqual(compute_confidence(0.3, 45.0, 4), "low")
-        # 両方一致かつ4モデル以上なら high
         self.assertEqual(compute_confidence(0.5, 10.0, 4), "high")
-        # モデル不足なら low
         self.assertEqual(compute_confidence(0.2, 5.0, 2), "low")
 
     def test_s1_backtest_vs_live_separation_and_zero_mae_sort(self):
-        """重要度S: 過去検証スコアは backtest_scores にのみ保存され、daily_scores は汚染されない。0.00℃が1位になること"""
+        """重要度S: 過去検証スコアは backtest_scores のみ、0.00℃ MAE が1位になること"""
         with tempfile.TemporaryDirectory() as td:
             db_path = os.path.join(td, "test.db")
             init_db(db_path)
 
-            # 40日分の合成データで学習実行（ai_predictions は 0件）
             base = datetime.date(2026, 11, 1)
             with get_conn(db_path) as conn:
                 for i in range(40):
@@ -108,10 +122,9 @@ class TestAstraAuditFixes(unittest.TestCase):
             with get_conn(db_path) as conn:
                 live_ai = conn.execute("SELECT COUNT(*) FROM daily_scores WHERE source_id = 'ai_blend'").fetchone()[0]
                 bt_ai = conn.execute("SELECT COUNT(*) FROM backtest_scores WHERE source_id = 'ai_blend'").fetchone()[0]
-                self.assertEqual(live_ai, 0, "daily_scores must NOT contain backtest ai_blend rows")
-                self.assertGreater(bt_ai, 0, "backtest_scores should contain unseen holdout ai_blend rows")
+                self.assertEqual(live_ai, 0)
+                self.assertGreater(bt_ai, 0)
 
-                # 0.00℃ MAE ソートバグ検証
                 conn.execute(
                     "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin) VALUES ('amagasaki', '2026-12-30', 1, 'ai_blend', 0.0, 0.0)"
                 )
@@ -119,18 +132,216 @@ class TestAstraAuditFixes(unittest.TestCase):
                     "INSERT INTO daily_scores (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin) VALUES ('amagasaki', '2026-12-30', 1, 'gfs_seamless', 0.5, 0.5)"
                 )
                 rk = _query_score_table(conn, "daily_scores", "amagasaki", 1, "2026-12-01")
-                self.assertEqual(rk[0]["sourceId"], "ai_blend", f"0.00C MAE must rank #1, got: {rk}")
+                self.assertEqual(rk[0]["sourceId"], "ai_blend")
                 self.assertEqual(rk[0]["maeTmax"], 0.0)
 
     def test_no_fake_error_band_without_model_and_partial_job_detection(self):
-        """モデル未学習時は誤差幅 None を返し固定値を偽装しない。部分エラーを検知する。"""
+        """重要度A(A3): モデル未学習時は誤差幅 None。一部都市欠損・国内全滅・予測0件を検知すること"""
         res = predict_day_from_smap({}, {}, "2026-12-31", lead_days=1)
         self.assertIsNone(res["tmax_err"])
         self.assertIsNone(res["tmin_err"])
         self.assertEqual(res["confidence"], "low")
-        self.assertTrue(_has_job_errors({"saved": 10, "errors": ["foo"]}))
-        self.assertTrue(_has_job_errors({"saved": 0, "errors": []}))
-        self.assertFalse(_has_job_errors({"saved": 11, "errors": []}))
+
+        # 11都市中10都市だけ観測成功・エラー記録なし → 部分失敗
+        self.assertTrue(_has_job_errors({"obs_date": "2026-12-30", "saved": len(CITIES) - 1, "errors": []}))
+        self.assertFalse(_has_job_errors({"obs_date": "2026-12-30", "saved": len(CITIES), "errors": []}))
+        # 国内3社全滅・世界モデルのみ成功 → 部分失敗
+        self.assertTrue(_has_job_errors({
+            "snap": {"saved_domestic": 0, "saved_global": len(CITIES) * 4, "errors": []},
+            "pred": {"generated": len(CITIES), "preserved_existing": 0},
+        }))
+        # AI予報生成0件・世界モデル成功 → 部分失敗
+        self.assertTrue(_has_job_errors({
+            "snap": {"saved_domestic": len(CITIES) * 3, "saved_global": len(CITIES) * 4, "errors": []},
+            "pred": {"generated": 0, "preserved_existing": 0},
+        }))
+        # 全件正常（既存封印維持含む） → OK
+        self.assertFalse(_has_job_errors({
+            "snap": {"saved_domestic": len(CITIES) * 3, "saved_global": len(CITIES) * 4, "errors": []},
+            "pred": {"generated": 0, "preserved_existing": len(CITIES)},
+        }))
+
+    # --- 新規回帰テスト（Astra最終監査 S1〜S3, A1〜A4, B1 + UX） ---
+
+    def test_new_s1_sealed_prediction_immutable_and_retroactive_blocked(self):
+        """重要度S1: 正式封印済み ai_predictions は再生成で上書きされず、過去日付の事後予測は拒否・採点除外"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_s1.db")
+            init_db(db_path)
+
+            # 40日学習して Active モデルを作成
+            base = datetime.date(2026, 11, 1)
+            with get_conn(db_path) as conn:
+                for i in range(40):
+                    d = (base + datetime.timedelta(days=i)).isoformat()
+                    rain = 1 if i % 4 == 0 else 0
+                    conn.execute(
+                        "INSERT INTO amedas_observations (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum, obs_rain_1mm, source_kind, fetched_at) VALUES ('amagasaki', ?, '62051', ?, ?, ?, ?, 'jma_daily_s1', '2026-12-30T00:00:00+09:00')",
+                        (d, 11.0 + (i % 3), 4.0 + (i % 2), 5.0 if rain else 0.0, rain),
+                    )
+                    for gm in GLOBAL_MODELS:
+                        conn.execute(
+                            "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 1, ?, '2026-12-30T00:00:00+09:00', ?, ?, ?, 1)",
+                            (d, gm, 11.0 + (i % 3), 4.0 + (i % 2), 4.0 if rain else 0.0),
+                        )
+            train_all_cities(db_path=db_path)
+
+            # 明日の予報を初回封印（入力=11℃）
+            tomorrow = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date() + datetime.timedelta(days=1)
+            t_str = tomorrow.isoformat()
+            with get_conn(db_path) as conn:
+                for gm in GLOBAL_MODELS:
+                    conn.execute(
+                        "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 1, ?, '2026-12-31T06:00:00+09:00', 11.0, 4.0, 0.0, 0)",
+                        (t_str, gm),
+                    )
+            r1 = generate_predictions(lead_days=1, target_date=tomorrow, db_path=db_path)
+            self.assertEqual(r1["generated"], 1)
+
+            with get_conn(db_path) as conn:
+                orig_tmax = conn.execute("SELECT pred_tmax FROM ai_predictions WHERE city_id='amagasaki' AND target_date=? AND lead_days=1", (t_str,)).fetchone()[0]
+                # 入力データを 29.7℃ に書き換えて再生成
+                conn.execute("UPDATE forecast_snapshots SET tmax = 29.7 WHERE city_id='amagasaki' AND target_date=? AND lead_days=1", (t_str,))
+
+            r2 = generate_predictions(lead_days=1, target_date=tomorrow, db_path=db_path)
+            self.assertEqual(r2["preserved_existing"], 1)
+            with get_conn(db_path) as conn:
+                after_tmax = conn.execute("SELECT pred_tmax FROM ai_predictions WHERE city_id='amagasaki' AND target_date=? AND lead_days=1", (t_str,)).fetchone()[0]
+                rev_cnt = conn.execute("SELECT COUNT(*) FROM ai_prediction_revisions WHERE city_id='amagasaki' AND target_date=?", (t_str,)).fetchone()[0]
+            self.assertEqual(orig_tmax, after_tmax, "Sealed ai_predictions must NOT be overwritten!")
+            self.assertEqual(rev_cnt, 1, "Recalculated value should be logged in ai_prediction_revisions")
+
+            # 過去日付への事後予測は拒否される
+            yesterday = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date() - datetime.timedelta(days=1)
+            r_past = generate_predictions(lead_days=1, target_date=yesterday, db_path=db_path)
+            self.assertTrue(r_past.get("skipped_retroactive"))
+
+            # 仮に事後タイムスタンプで DB に直接挿入されても score_date は採点から除外する
+            y_str = yesterday.isoformat()
+            self.assertFalse(_is_valid_sealed_timestamp(f"{y_str}T12:00:00+09:00", y_str, 1))
+            self.assertFalse(_is_valid_sealed_timestamp(f"{y_str}T12:00:00+09:00", y_str, 0))
+            self.assertTrue(_is_valid_sealed_timestamp("2026-12-30T18:30:00+09:00", "2026-12-31", 1))
+            self.assertTrue(_is_valid_sealed_timestamp("2026-12-31T06:30:00+09:00", "2026-12-31", 0))
+
+    def test_new_s2_daily_and_6h_precip_consistency(self):
+        """重要度S2: 日別10%なのに0-6時70%のような矛盾が起きず、max(6h) <= daily_pop となること"""
+        raw_blocks = [[70.0], [20.0], [40.0], [20.0]]
+        cal = _calibrate_6h_blocks_to_daily(raw_blocks, daily_pop=10, is_today=False, cur_block=0)
+        self.assertTrue(all(v <= 10 for v in cal if v is not None), f"6h blocks exceeded daily 10%: {cal}")
+        self.assertEqual(cal[0], 10)  # 一番降りやすい時間帯が日別確率と一致
+
+        cal90 = _calibrate_6h_blocks_to_daily([[10.0], [50.0], [90.0], [30.0]], daily_pop=90, is_today=False, cur_block=0)
+        self.assertEqual(max(cal90), 90)
+
+    def test_new_s3_all_models_missing_no_fake_cloudy_zero(self):
+        """重要度S3: 全モデル欠損時は『くもり・0%』を捏造せず None / dataAvailable=False / confidence=low"""
+        today_str = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
+        empty_om = {
+            "daily": {"time": [today_str]},
+            "hourly": {"time": [f"{today_str}T12:00"]},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_s3.db")
+            init_db(db_path)
+            with patch("forecaster._fetch_open_meteo_ensemble", return_value=empty_om), \
+                 patch("forecaster._fetch_domestic_smap", return_value={}):
+                res = build_ai_full(34.7336, 135.4064, db_path=db_path)
+        self.assertEqual(res["confidence"], "low")
+        day0 = res["overview"]["days"][0]
+        self.assertFalse(day0["dataAvailable"])
+        self.assertIsNone(day0["weather"])
+        self.assertIsNone(day0["rainProb"])
+        self.assertEqual(day0["precip"], [None, None, None, None])
+
+    def test_new_a1_only_two_valid_models_gives_low_confidence(self):
+        """重要度A1: smapに4キーあっても2モデルがNoneなら有効2件として confidence='low' になること"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_a1.db")
+            init_db(db_path)
+            base = datetime.date(2026, 11, 1)
+            with get_conn(db_path) as conn:
+                for i in range(40):
+                    d = (base + datetime.timedelta(days=i)).isoformat()
+                    conn.execute(
+                        "INSERT INTO amedas_observations (city_id, obs_date, station_id, obs_tmax, obs_tmin, obs_precip_sum, obs_rain_1mm, source_kind, fetched_at) VALUES ('amagasaki', ?, '62051', ?, 4.0, 0.0, 0, 'jma_daily_s1', '2026-12-30T00:00:00+09:00')",
+                        (d, 11.0 + (i % 4)),
+                    )
+                    for gm in GLOBAL_MODELS:
+                        conn.execute(
+                            "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 1, ?, '2026-12-30T00:00:00+09:00', ?, 4.0, 0.0, 1)",
+                            (d, gm, 11.0 + (i % 4)),
+                        )
+            train_all_cities(db_path=db_path)
+            with get_conn(db_path) as conn:
+                from forecaster import _load_active_models
+                models = _load_active_models(conn, "amagasaki")
+            m1 = {t: models.get((1, t)) for t in ("tmax", "tmin", "rain")}
+            smap_2valid = {
+                "jma_seamless": {"tmax": 11.0, "tmin": 4.0, "precip_mm": 0.0},
+                "ecmwf_ifs025": {"tmax": 11.0, "tmin": 4.0, "precip_mm": 0.0},
+                "gfs_seamless": {"tmax": None, "tmin": None, "precip_mm": None},
+                "icon_seamless": {"tmax": None, "tmin": None, "precip_mm": None},
+            }
+            pred = predict_day_from_smap(m1, smap_2valid, "2026-12-31", lead_days=1)
+            self.assertEqual(pred["confidence"], "low", f"Expected low with only 2 valid models, got {pred['confidence']}")
+
+    def test_new_a2_bootstrap_updates_old_bootstrap_only_preserving_live(self):
+        """重要度A2: is_bootstrap=1 の旧データは更新し、実運用 is_bootstrap=0 は絶対に保護すること"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_a2.db")
+            init_db(db_path)
+            y_d = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date() - datetime.timedelta(days=2)).isoformat()
+            with get_conn(db_path) as conn:
+                # lead0 は旧 bootstrap(12℃), lead1 は実運用 live(15℃)
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 0, 'jma_seamless', '2026-12-29T00:00:00+09:00', 12.0, 5.0, 0.0, 1)",
+                    (y_d,),
+                )
+                conn.execute(
+                    "INSERT INTO forecast_snapshots (city_id, target_date, lead_days, source_id, issued_at, tmax, tmin, precip_mm, is_bootstrap) VALUES ('amagasaki', ?, 1, 'jma_seamless', '2026-12-28T18:30:00+09:00', 15.0, 5.0, 0.0, 0)",
+                    (y_d,),
+                )
+
+            fake_prev = {
+                "hourly": {
+                    "time": [f"{y_d}T12:00"],
+                    "temperature_2m_jma_seamless": [22.0],
+                    "precipitation_jma_seamless": [0.0],
+                    "temperature_2m_previous_day1_jma_seamless": [99.0],
+                    "precipitation_previous_day1_jma_seamless": [0.0],
+                }
+            }
+            with patch("collector._fetch_jma_daily_s1_month", return_value=[]), \
+                 patch("collector._get_json", return_value=fake_prev), \
+                 patch("collector.collect_amedas_for_date", return_value={"saved": 0, "scored": 0}):
+                bootstrap_history(days=3, city_ids=["amagasaki"], db_path=db_path)
+
+            with get_conn(db_path) as conn:
+                ld0 = conn.execute("SELECT tmax, is_bootstrap FROM forecast_snapshots WHERE city_id='amagasaki' AND target_date=? AND lead_days=0 AND source_id='jma_seamless'", (y_d,)).fetchone()
+                ld1 = conn.execute("SELECT tmax, is_bootstrap FROM forecast_snapshots WHERE city_id='amagasaki' AND target_date=? AND lead_days=1 AND source_id='jma_seamless'", (y_d,)).fetchone()
+            self.assertEqual(ld0["tmax"], 22.0, "Old bootstrap row must be updated")
+            self.assertEqual(ld1["tmax"], 15.0, "Live row (is_bootstrap=0) must NEVER be overwritten")
+
+    def test_new_b1_init_db_closes_connection_cleanly(self):
+        """重要度B1: init_db が SQLite 接続を明示的に閉じ ResourceWarning を出さないこと"""
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_b1.db")
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always", ResourceWarning)
+                init_db(db_path)
+            unclosed = [x for x in w if issubclass(x.category, ResourceWarning)]
+            self.assertEqual(len(unclosed), 0, f"Unclosed DB warnings: {unclosed}")
+
+    def test_ux_hourly_single_weather_and_daily_compound_weather(self):
+        """UX改善: 1時間天気は単体のみ、日別・週間は時間別推移から複合天気を生成すること"""
+        self.assertEqual(_wmo_to_ja_hourly(1), "晴れ")
+        self.assertEqual(_wmo_to_ja_hourly(2), "くもり")
+        # 午前雨 → 午後晴れ = 「雨のち晴れ」
+        hours = [(h, "雨", 1.5) for h in range(6, 12)] + [(h, "晴れ", 0.0) for h in range(12, 20)]
+        self.assertEqual(_summarize_day_weather_from_hourly(hours), "雨のち晴れ")
+        # 1日中くもりで1時間だけ雨 = 「くもり一時雨」
+        hours2 = [(h, "雨" if h == 15 else "くもり", 1.0 if h == 15 else 0.0) for h in range(6, 21)]
+        self.assertEqual(_summarize_day_weather_from_hourly(hours2), "くもり一時雨")
 
 
 if __name__ == "__main__":

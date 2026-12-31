@@ -27,6 +27,12 @@ val mapsApiKey: String = (
         ?: ""
 ).trim().replace("\"", "\\\"")
 
+val privateAiForecastEnabled: Boolean = (
+    System.getenv("PRIVATE_AI_FORECAST_ENABLED")
+        ?: localProps.getProperty("private.ai.forecast.enabled")
+        ?: "true"
+).trim().lowercase() !in listOf("0", "false", "no")
+
 val releaseStoreFilePath: String? =
     System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
 val hasReleaseKeystore = !releaseStoreFilePath.isNullOrBlank() && rootProject.file(releaseStoreFilePath).exists()
@@ -41,10 +47,11 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 25
-        versionName = "5.3.1"
+        versionCode = 26
+        versionName = "5.3.2"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
+        buildConfigField("boolean", "PRIVATE_AI_FORECAST_ENABLED", privateAiForecastEnabled.toString())
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
     }
 

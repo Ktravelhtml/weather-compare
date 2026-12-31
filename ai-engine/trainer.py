@@ -177,7 +177,12 @@ def predict_day_from_smap(
 
     tmax_spread = None
     rain_spread = None
-    n_models = len(smap)
+    # 有効な予測値を持つモデル数のみを厳密カウント（中身が空のキーは数えない）
+    valid_model_count = sum(
+        1 for s in smap.values()
+        if isinstance(s, dict) and any(s.get(k) is not None for k in ("tmax", "tmin", "precip_mm", "precip_prob"))
+    )
+    tmax_valid_count = 0
 
     for target in ("tmax", "tmin", "rain"):
         m = models_by_target.get(target)
@@ -204,8 +209,10 @@ def predict_day_from_smap(
 
             out[target] = round(pred, 1)
             out[f"{target}_err"] = round(max(0.5, float(art.get("residual_std", 1.2))), 1)
-            if target == "tmax" and len(present) >= 2:
-                tmax_spread = round(float(np.std(list(present.values()))), 2)
+            if target == "tmax":
+                tmax_valid_count = len(present)
+                if len(present) >= 2:
+                    tmax_spread = round(float(np.std(list(present.values()))), 2)
         else:
             prob = float(art["linear"].predict_proba(xs)[0, 1])
             if art.get("lgb") is not None:
@@ -214,6 +221,8 @@ def predict_day_from_smap(
             # 雨のばらつき: 各ソースの確率表現 (0..100%) の標準偏差
             rain_pcts = []
             for src, s in smap.items():
+                if not isinstance(s, dict):
+                    continue
                 if s.get("precip_prob") is not None:
                     rain_pcts.append(float(s["precip_prob"]))
                 elif s.get("precip_mm") is not None:
@@ -229,9 +238,10 @@ def predict_day_from_smap(
     if out["tmax"] is not None and out["tmin"] is not None and out["tmin"] > out["tmax"]:
         out["tmin"] = out["tmax"]
 
+    effective_n = tmax_valid_count if tmax_valid_count > 0 else valid_model_count
     out["spread_tmax"] = tmax_spread
     out["spread_rain"] = rain_spread
-    out["confidence"] = compute_confidence(tmax_spread, rain_spread, n_models)
+    out["confidence"] = compute_confidence(tmax_spread, rain_spread, effective_n)
     return out
 
 
@@ -541,13 +551,32 @@ def train_all_cities(db_path: str = DB_PATH, force_promote: bool = False) -> dic
 
 
 def generate_predictions(lead_days: int, target_date: datetime.date | None = None, db_path: str = DB_PATH) -> dict:
-    """保存済みスナップショットから Active モデルで独自AI予報を生成して封印保存する。"""
+    """保存済みスナップショットから Active モデルで独自AI予報を生成して封印保存する。
+    ※ 重要(改ざん・事後リーク防止):
+       - 過去日付（target_date < today、または lead_days>=1 で target_date <= today）への事後予測は
+         正式封印テーブル ai_predictions には書き込まない。
+       - すでに正式封印済みの (city_id, target_date, lead_days) が存在する場合、
+         元の予報は絶対に上書きせず、再計算結果のみ ai_prediction_revisions に別履歴保存する。
+    """
     now_jst = datetime.datetime.now(JST)
+    today_jst = now_jst.date()
     if target_date is None:
-        target_date = now_jst.date() + datetime.timedelta(days=lead_days)
+        target_date = today_jst + datetime.timedelta(days=lead_days)
     target_str = target_date.isoformat()
     gen_at = now_jst.isoformat(timespec="seconds")
+
+    # 事後予測ガード
+    is_retroactive = (target_date < today_jst) or (lead_days >= 1 and target_date <= today_jst)
+    if is_retroactive:
+        return {
+            "target_date": target_str,
+            "lead_days": lead_days,
+            "generated": 0,
+            "skipped_retroactive": True,
+        }
+
     generated = 0
+    preserved_existing = 0
 
     with get_conn(db_path) as conn:
         for city in CITIES:
@@ -584,33 +613,52 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
             if pred_res["tmax"] is None and pred_res["tmin"] is None and pred_res["rain_prob"] is None:
                 continue
 
-            conn.execute(
-                """
-                INSERT INTO ai_predictions
-                (city_id, target_date, lead_days, model_version_ids_json,
-                 pred_tmax, pred_tmax_err, pred_tmin, pred_tmin_err,
-                 pred_rain_prob, confidence, weights_json, stage, generated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(city_id, target_date, lead_days) DO UPDATE SET
-                    model_version_ids_json=excluded.model_version_ids_json,
-                    pred_tmax=excluded.pred_tmax,
-                    pred_tmax_err=excluded.pred_tmax_err,
-                    pred_tmin=excluded.pred_tmin,
-                    pred_tmin_err=excluded.pred_tmin_err,
-                    pred_rain_prob=excluded.pred_rain_prob,
-                    confidence=excluded.confidence,
-                    weights_json=excluded.weights_json,
-                    stage=excluded.stage,
-                    generated_at=excluded.generated_at
-                """,
-                (
-                    cid, target_str, lead_days, json.dumps(pred_res["version_ids"]),
-                    pred_res["tmax"], pred_res["tmax_err"],
-                    pred_res["tmin"], pred_res["tmin_err"],
-                    pred_res["rain_prob"], pred_res["confidence"],
-                    json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at,
-                ),
-            )
-            generated += 1
+            existing = conn.execute(
+                "SELECT 1 FROM ai_predictions WHERE city_id = ? AND target_date = ? AND lead_days = ?",
+                (cid, target_str, lead_days),
+            ).fetchone()
 
-    return {"target_date": target_str, "lead_days": lead_days, "generated": generated}
+            if existing:
+                # 正式発表済みの予報は変更不可。再計算結果は別履歴テーブルのみに記録
+                conn.execute(
+                    """
+                    INSERT INTO ai_prediction_revisions
+                    (city_id, target_date, lead_days, model_version_ids_json,
+                     pred_tmax, pred_tmax_err, pred_tmin, pred_tmin_err,
+                     pred_rain_prob, confidence, weights_json, stage, generated_at, note)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recalc_preserved_sealed')
+                    """,
+                    (
+                        cid, target_str, lead_days, json.dumps(pred_res["version_ids"]),
+                        pred_res["tmax"], pred_res["tmax_err"],
+                        pred_res["tmin"], pred_res["tmin_err"],
+                        pred_res["rain_prob"], pred_res["confidence"],
+                        json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at,
+                    ),
+                )
+                preserved_existing += 1
+            else:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ai_predictions
+                    (city_id, target_date, lead_days, model_version_ids_json,
+                     pred_tmax, pred_tmax_err, pred_tmin, pred_tmin_err,
+                     pred_rain_prob, confidence, weights_json, stage, generated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cid, target_str, lead_days, json.dumps(pred_res["version_ids"]),
+                        pred_res["tmax"], pred_res["tmax_err"],
+                        pred_res["tmin"], pred_res["tmin_err"],
+                        pred_res["rain_prob"], pred_res["confidence"],
+                        json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at,
+                    ),
+                )
+                generated += 1
+
+    return {
+        "target_date": target_str,
+        "lead_days": lead_days,
+        "generated": generated,
+        "preserved_existing": preserved_existing,
+    }

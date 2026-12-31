@@ -112,7 +112,9 @@ fun UmbrellaCard(results: Map<Source, SourceResult<Hourly>>) {
             }
         }
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Source.entries.chunked(2).forEach { pair ->
+            app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+                !(s == Source.SORAKURABE_AI && (results[s] as? SourceResult.Failed)?.error == "DISABLED")
+            }.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     pair.forEach { s ->
                         val v = verdicts[s]
@@ -239,7 +241,9 @@ fun LaundryCard(results: Map<Source, SourceResult<Hourly>>, city: City, obsHumid
         }
         // サイトごと
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Source.entries.forEach { s ->
+            app.sorakurabe.data.ACTIVE_SOURCES.filter { s ->
+                !(s == Source.SORAKURABE_AI && (results[s] as? SourceResult.Failed)?.error == "DISABLED")
+            }.forEach { s ->
                 val r = res[s]
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.width(104.dp)) {

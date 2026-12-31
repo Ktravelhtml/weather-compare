@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 from collector import bootstrap_history, collect_amedas_for_date, collect_snapshots, score_date
-from config import CITY_BY_ID, DB_PATH, SOURCE_LABELS
+from config import CITIES, CITY_BY_ID, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS, SOURCE_LABELS
 from db import get_conn, init_db
 from forecaster import build_ai_full
 from trainer import generate_predictions, train_all_cities
@@ -23,6 +23,7 @@ _last_ran: dict[str, str] = {}
 
 
 def _has_job_errors(res) -> bool:
+    """取得予定件数と実績を比較し、一部都市欠損・国内3社全滅・予測生成0件を確実に検知する。"""
     if not isinstance(res, dict):
         return False
     if res.get("error"):
@@ -30,11 +31,28 @@ def _has_job_errors(res) -> bool:
     errs = res.get("errors")
     if isinstance(errs, list) and len(errs) > 0:
         return True
-    if "saved" in res and res.get("saved") == 0:
-        return True
+
+    expected_cities = len(CITIES)
+    # アメダス日次取得: 11都市未満は部分失敗
+    if "obs_date" in res and "saved" in res:
+        if int(res.get("saved", 0)) < expected_cities:
+            return True
+
+    # スナップショット + AI予報生成
     snap = res.get("snap")
     if isinstance(snap, dict):
-        if snap.get("errors") or (snap.get("saved_domestic", 0) == 0 and snap.get("saved_global", 0) == 0):
+        if snap.get("errors"):
+            return True
+        exp_dom = expected_cities * len(DOMESTIC_SOURCES)
+        exp_glob = expected_cities * len(GLOBAL_MODELS)
+        if int(snap.get("saved_domestic", 0)) < exp_dom:
+            return True
+        if int(snap.get("saved_global", 0)) < exp_glob:
+            return True
+    pred = res.get("pred")
+    if isinstance(pred, dict):
+        total_ok = int(pred.get("generated", 0)) + int(pred.get("preserved_existing", 0))
+        if total_ok < expected_cities:
             return True
     return False
 
