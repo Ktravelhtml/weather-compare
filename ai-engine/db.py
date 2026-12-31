@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS amedas_observations (
     PRIMARY KEY (city_id, obs_date)
 );
 
--- 毎日のガチ答え合わせスコア（独自AI含む8者横並び）
+-- 毎日のガチ答え合わせスコア（実運用で事前封印された予報のみ。過去検証は混ぜない）
 CREATE TABLE IF NOT EXISTS daily_scores (
     city_id TEXT NOT NULL,
     target_date TEXT NOT NULL,
@@ -62,6 +62,21 @@ CREATE TABLE IF NOT EXISTS daily_scores (
     PRIMARY KEY (city_id, target_date, lead_days, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_scores_date ON daily_scores(city_id, target_date);
+
+-- 過去検証（直近30日未見ホールドアウト・ブートストラップ）専用スコア（実運用成績と完全分離）
+CREATE TABLE IF NOT EXISTS backtest_scores (
+    city_id TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    lead_days INTEGER NOT NULL,
+    source_id TEXT NOT NULL,
+    abs_err_tmax REAL,
+    abs_err_tmin REAL,
+    rain_pred_prob REAL,
+    rain_hit INTEGER,
+    brier_score REAL,
+    PRIMARY KEY (city_id, target_date, lead_days, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bt_scores_date ON backtest_scores(city_id, target_date);
 
 -- 自動学習モデルのバージョン管理（Shadow -> Active 昇格履歴）
 CREATE TABLE IF NOT EXISTS model_versions (
@@ -117,6 +132,52 @@ def init_db(db_path: str = DB_PATH) -> None:
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     with sqlite3.connect(db_path, timeout=30.0) as conn:
         conn.executescript(SCHEMA_SQL)
+        # 既存DBマイグレーション:
+        # 1) daily_scores に混在していた過去検証(ai_blendでai_predictionsに無い行)とbootstrap行を backtest_scores へ退避・分離
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO backtest_scores
+            (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin, rain_pred_prob, rain_hit, brier_score)
+            SELECT ds.city_id, ds.target_date, ds.lead_days, ds.source_id,
+                   ds.abs_err_tmax, ds.abs_err_tmin, ds.rain_pred_prob, ds.rain_hit, ds.brier_score
+            FROM daily_scores ds
+            WHERE (
+                ds.source_id = 'ai_blend'
+                AND NOT EXISTS (
+                    SELECT 1 FROM ai_predictions ap
+                    WHERE ap.city_id = ds.city_id AND ap.target_date = ds.target_date AND ap.lead_days = ds.lead_days
+                )
+            ) OR (
+                ds.source_id != 'ai_blend'
+                AND EXISTS (
+                    SELECT 1 FROM forecast_snapshots fs
+                    WHERE fs.city_id = ds.city_id AND fs.target_date = ds.target_date
+                      AND fs.lead_days = ds.lead_days AND fs.source_id = ds.source_id
+                      AND fs.is_bootstrap = 1
+                )
+            )
+            """
+        )
+        conn.execute(
+            """
+            DELETE FROM daily_scores
+            WHERE (
+                source_id = 'ai_blend'
+                AND NOT EXISTS (
+                    SELECT 1 FROM ai_predictions ap
+                    WHERE ap.city_id = daily_scores.city_id AND ap.target_date = daily_scores.target_date AND ap.lead_days = daily_scores.lead_days
+                )
+            ) OR (
+                source_id != 'ai_blend'
+                AND EXISTS (
+                    SELECT 1 FROM forecast_snapshots fs
+                    WHERE fs.city_id = daily_scores.city_id AND fs.target_date = daily_scores.target_date
+                      AND fs.lead_days = daily_scores.lead_days AND fs.source_id = daily_scores.source_id
+                      AND fs.is_bootstrap = 1
+                )
+            )
+            """
+        )
         conn.commit()
 
 

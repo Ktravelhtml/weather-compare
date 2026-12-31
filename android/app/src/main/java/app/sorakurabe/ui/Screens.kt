@@ -1020,8 +1020,9 @@ private fun ForecastRow(
                 if (s == Source.SORAKURABE_AI && aiMeta != null) {
                     val aiColor = wx.source(s)
                     Surface(color = aiColor.copy(alpha = 0.14f), shape = RoundedCornerShape(99.dp)) {
+                        val errPrefix = aiMeta.predTmaxErr?.let { "±${fmt1(it)}° · " } ?: ""
                         Text(
-                            "±${fmt1(aiMeta.predTmaxErr)}° · 根拠 〉",
+                            "${errPrefix}根拠 〉",
                             Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = aiColor,

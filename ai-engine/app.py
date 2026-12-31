@@ -22,6 +22,23 @@ _job_lock = threading.Lock()
 _last_ran: dict[str, str] = {}
 
 
+def _has_job_errors(res) -> bool:
+    if not isinstance(res, dict):
+        return False
+    if res.get("error"):
+        return True
+    errs = res.get("errors")
+    if isinstance(errs, list) and len(errs) > 0:
+        return True
+    if "saved" in res and res.get("saved") == 0:
+        return True
+    snap = res.get("snap")
+    if isinstance(snap, dict):
+        if snap.get("errors") or (snap.get("saved_domestic", 0) == 0 and snap.get("saved_global", 0) == 0):
+            return True
+    return False
+
+
 def _run_job(name: str, fn):
     if not _job_lock.acquire(blocking=False):
         return {"skipped": "busy"}
@@ -29,12 +46,13 @@ def _run_job(name: str, fn):
     try:
         res = fn()
         finished = datetime.datetime.now(JST).isoformat(timespec="seconds")
+        status = "partial" if _has_job_errors(res) else "ok"
         with get_conn(DB_PATH) as conn:
             conn.execute(
-                "INSERT INTO job_runs (job_name, started_at, finished_at, status, summary) VALUES (?, ?, ?, 'ok', ?)",
-                (name, started, finished, json.dumps(res, ensure_ascii=False)[:1000]),
+                "INSERT INTO job_runs (job_name, started_at, finished_at, status, summary) VALUES (?, ?, ?, ?, ?)",
+                (name, started, finished, status, json.dumps(res, ensure_ascii=False)[:1000]),
             )
-        print(f"[job:{name}] ok {res}", flush=True)
+        print(f"[job:{name}] {status} {res}", flush=True)
         return res
     except Exception as e:
         finished = datetime.datetime.now(JST).isoformat(timespec="seconds")
@@ -66,46 +84,58 @@ def _already_ran_today(job_name: str, ymd: str) -> bool:
     return False
 
 
+_last_attempt_ts: dict[str, float] = {}
+
+
+def _can_retry(job_name: str, cooldown_sec: float = 300.0) -> bool:
+    return (time.time() - _last_attempt_ts.get(job_name, 0.0)) >= cooldown_sec
+
+
 def _scheduler_loop():
-    """Asia/Tokyo スケジューラ（仕様書 4 章準拠・DB永続化＆10分ウィンドウで取りこぼし防止）:
-    - 毎日 00:30-00:40 JST: 気象庁アメダス前日実測取得 + 答え合わせ
-    - 毎日 06:30-06:40 JST: 7ソース当日スナップショット(lead_days=0) + AI予報生成
-    - 毎日 18:30-18:40 JST: 7ソース翌日スナップショット(lead_days=1) + AI予報生成
-    - 毎週日曜 03:00-03:10 JST: Shadow 再学習 -> 直近30日改善時のみ Active 自動昇格
+    """Asia/Tokyo スケジューラ（仕様書 4 章準拠・DB永続化＆自動リカバリ付き）:
+    - 毎日 00:30〜02:30 JST: 気象庁アメダス前日実測取得 + 答え合わせ
+    - 毎日 06:30〜08:30 JST: 7ソース当日スナップショット(lead_days=0) + AI予報生成
+    - 毎日 18:30〜20:30 JST: 7ソース翌日スナップショット(lead_days=1) + AI予報生成
+    - 毎週日曜 03:00〜05:00 JST: Shadow 再学習 -> 直近30日改善時のみ Active 自動昇格
+    ※ 部分失敗(partial)時は5分クールダウン後に同一ウィンドウ内で自動再試行する。
     """
     while True:
         try:
             now = datetime.datetime.now(JST)
             ymd = now.strftime("%Y-%m-%d")
-            h, m = now.hour, now.minute
+            mins = now.hour * 60 + now.minute
 
-            if h == 0 and 30 <= m <= 40 and not _already_ran_today("amedas_and_score", ymd):
+            if 30 <= mins <= 150 and not _already_ran_today("amedas_and_score", ymd) and _can_retry("amedas_and_score"):
+                _last_attempt_ts["amedas_and_score"] = time.time()
                 yesterday = now.date() - datetime.timedelta(days=1)
                 res = _run_job("amedas_and_score", lambda: collect_amedas_for_date(yesterday))
-                if "skipped" not in res and "error" not in res:
+                if "skipped" not in res and not _has_job_errors(res):
                     _last_ran["amedas_and_score"] = ymd
 
-            if h == 6 and 30 <= m <= 40 and not _already_ran_today("snapshot_lead0", ymd):
+            if 390 <= mins <= 510 and not _already_ran_today("snapshot_lead0", ymd) and _can_retry("snapshot_lead0"):
+                _last_attempt_ts["snapshot_lead0"] = time.time()
                 def _j0():
                     s = collect_snapshots(lead_days=0)
                     p = generate_predictions(lead_days=0)
                     return {"snap": s, "pred": p}
                 res = _run_job("snapshot_lead0", _j0)
-                if "skipped" not in res and "error" not in res:
+                if "skipped" not in res and not _has_job_errors(res):
                     _last_ran["snapshot_lead0"] = ymd
 
-            if h == 18 and 30 <= m <= 40 and not _already_ran_today("snapshot_lead1", ymd):
+            if 1110 <= mins <= 1230 and not _already_ran_today("snapshot_lead1", ymd) and _can_retry("snapshot_lead1"):
+                _last_attempt_ts["snapshot_lead1"] = time.time()
                 def _j1():
                     s = collect_snapshots(lead_days=1)
                     p = generate_predictions(lead_days=1)
                     return {"snap": s, "pred": p}
                 res = _run_job("snapshot_lead1", _j1)
-                if "skipped" not in res and "error" not in res:
+                if "skipped" not in res and not _has_job_errors(res):
                     _last_ran["snapshot_lead1"] = ymd
 
-            if now.weekday() == 6 and h == 3 and 0 <= m <= 10 and not _already_ran_today("weekly_train", ymd):
+            if now.weekday() == 6 and 180 <= mins <= 300 and not _already_ran_today("weekly_train", ymd) and _can_retry("weekly_train"):
+                _last_attempt_ts["weekly_train"] = time.time()
                 res = _run_job("weekly_train", train_all_cities)
-                if "skipped" not in res and "error" not in res:
+                if "skipped" not in res and not _has_job_errors(res):
                     _last_ran["weekly_train"] = ymd
         except Exception as e:
             print(f"[scheduler] error: {e}", flush=True)
@@ -176,43 +206,53 @@ def _get_ai_forecast(city_id: str) -> dict:
     }
 
 
+def _query_score_table(conn, table: str, city_id: str, lead_days: int, since: str) -> list[dict]:
+    rows = conn.execute(
+        f"""
+        SELECT
+            source_id,
+            COUNT(*) as n_days,
+            AVG(abs_err_tmax) as mae_tmax,
+            AVG(abs_err_tmin) as mae_tmin,
+            AVG(rain_hit) as rain_hit_rate,
+            AVG(brier_score) as avg_brier
+        FROM {table}
+        WHERE city_id = ? AND lead_days = ? AND target_date >= ?
+        GROUP BY source_id
+        """,
+        (city_id, lead_days, since),
+    ).fetchall()
+    ranking = []
+    for r in rows:
+        sid = r["source_id"]
+        ranking.append({
+            "sourceId": sid,
+            "label": SOURCE_LABELS.get(sid, sid),
+            "sampleDays": r["n_days"],
+            "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
+            "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
+            "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
+            "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
+        })
+    ranking.sort(key=lambda x: (x["maeTmax"] is None, 99.0 if x["maeTmax"] is None else x["maeTmax"]))
+    return ranking
+
+
 def _get_scoreboard(city_id: str, days: int = 30, lead_days: int = 1) -> dict:
     city = CITY_BY_ID.get(city_id) or CITY_BY_ID["amagasaki"]
     days = max(7, min(365, days))
     since = (datetime.datetime.now(JST).date() - datetime.timedelta(days=days)).isoformat()
 
     with get_conn(DB_PATH) as conn:
-        rows = conn.execute(
-            """
-            SELECT
-                source_id,
-                COUNT(*) as n_days,
-                AVG(abs_err_tmax) as mae_tmax,
-                AVG(abs_err_tmin) as mae_tmin,
-                AVG(rain_hit) as rain_hit_rate,
-                AVG(brier_score) as avg_brier
-            FROM daily_scores
-            WHERE city_id = ? AND lead_days = ? AND target_date >= ?
-            GROUP BY source_id
-            """,
+        live_ranking = _query_score_table(conn, "daily_scores", city["id"], lead_days, since)
+        backtest_ranking = _query_score_table(conn, "backtest_scores", city["id"], lead_days, since)
+        live_ai_days = conn.execute(
+            "SELECT COUNT(*) FROM daily_scores WHERE city_id = ? AND lead_days = ? AND source_id = 'ai_blend' AND target_date >= ?",
             (city["id"], lead_days, since),
-        ).fetchall()
+        ).fetchone()[0]
+        ranking_mode = "live" if live_ai_days >= 7 else "backtest"
 
-        ranking = []
-        for r in rows:
-            sid = r["source_id"]
-            ranking.append({
-                "sourceId": sid,
-                "label": SOURCE_LABELS.get(sid, sid),
-                "sampleDays": r["n_days"],
-                "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
-                "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
-                "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
-                "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
-            })
-        ranking.sort(key=lambda x: (x["maeTmax"] is None, x["maeTmax"] or 99.0))
-
-        # 週次推移（成長グラフ用）
+        # 週次推移（実運用 daily_scores のみ）
         weekly_rows = conn.execute(
             """
             SELECT
@@ -245,15 +285,25 @@ def _get_scoreboard(city_id: str, days: int = 30, lead_days: int = 1) -> dict:
             "SELECT COUNT(DISTINCT target_date) FROM forecast_snapshots WHERE city_id = ? AND is_bootstrap = 0 AND source_id IN ('weathernews','yahoo','tenki')",
             (city["id"],),
         ).fetchone()[0]
+        train_row = conn.execute(
+            "SELECT train_samples FROM model_versions WHERE city_id = ? AND target = 'tmax' AND lead_days = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
+            (city["id"], lead_days),
+        ).fetchone()
+        train_samples = int(train_row["train_samples"]) if train_row else 0
 
     return {
         "city": {"id": city["id"], "name": city["name"], "stationId": city["station_id"]},
         "days": days,
         "leadDays": lead_days,
         "since": since,
+        "rankingMode": ranking_mode,
+        "liveSampleDays": live_ai_days,
+        "trainSamples": train_samples,
         "totalObsDays": obs_count,
         "domesticLoggedDays": dom_snap_count,
-        "ranking": ranking,
+        "ranking": live_ranking if ranking_mode == "live" else backtest_ranking,
+        "liveRanking": live_ranking,
+        "backtestRanking": backtest_ranking,
         "weeklyTrend": weekly,
     }
 

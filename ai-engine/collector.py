@@ -193,6 +193,8 @@ def _fetch_amedas_day(station_id: str, obs_date: datetime.date) -> dict | None:
     """気象庁アメダス公式 point JSON を1日分(00:10〜24:00 JST)正確に日次集計する。
     ※ 気象庁定義に従い、当日00:00の precipitation1h/sun1h は前日23:00-24:00分なので除外し、
       翌日00:00(next_ymd_00.json 内の next_ymd000000)を当日23:00-24:00分として算入する。
+    ※ 欠損ガード: 10分観測(最大144件)の75%未満(108件未満)は気温を無効(None)、
+      正時降水観測(最大24時間)が20時間未満は降水量を無効(None)とし、通信障害時の「雨なし0mm」誤学習を防ぐ。
     """
     ymd = obs_date.strftime("%Y%m%d")
     next_ymd = (obs_date + datetime.timedelta(days=1)).strftime("%Y%m%d")
@@ -237,17 +239,22 @@ def _fetch_amedas_day(station_id: str, obs_date: datetime.date) -> dict | None:
             if isinstance(pr, list) and pr[0] is not None:
                 pres.append(float(pr[0]))
 
-    if not temps:
+    # 欠損チェック（完全欠損・著しい欠測の日は学習・採点から除外）
+    has_valid_temp = len(temps) >= 108     # 144点中 75%以上（18時間以上）
+    has_valid_precip = len(precip_1h) >= 20  # 24時間中 20時間以上
+    if not has_valid_temp and not has_valid_precip:
         return None
-    psum = round(sum(precip_1h), 1) if precip_1h else 0.0
+
+    psum = round(sum(precip_1h), 1) if has_valid_precip else None
+    rain_1mm = (1 if psum >= 1.0 else 0) if psum is not None else None
     return {
-        "obs_tmax": round(max(temps), 1),
-        "obs_tmin": round(min(temps), 1),
+        "obs_tmax": round(max(temps), 1) if has_valid_temp else None,
+        "obs_tmin": round(min(temps), 1) if has_valid_temp else None,
         "obs_precip_sum": psum,
-        "obs_rain_1mm": 1 if psum >= 1.0 else 0,
-        "obs_sun_hours": round(sum(sun_1h), 2) if sun_1h else None,
-        "obs_humidity": round(sum(hum) / len(hum), 1) if hum else None,
-        "obs_pressure": round(sum(pres) / len(pres), 1) if pres else None,
+        "obs_rain_1mm": rain_1mm,
+        "obs_sun_hours": round(sum(sun_1h), 2) if len(sun_1h) >= 18 else None,
+        "obs_humidity": round(sum(hum) / len(hum), 1) if len(hum) >= 108 else None,
+        "obs_pressure": round(sum(pres) / len(pres), 1) if len(pres) >= 108 else None,
     }
 
 
@@ -339,7 +346,7 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
             y_tmin = obs["obs_tmin"]
             y_rain = obs["obs_rain_1mm"]
 
-            # 1) 7ソース
+            # 1) 7ソース（is_bootstrap=0 は実運用 daily_scores、is_bootstrap=1 は backtest_scores へ完全分離）
             snaps = conn.execute(
                 "SELECT * FROM forecast_snapshots WHERE city_id = ? AND target_date = ?",
                 (cid, obs_str),
@@ -355,9 +362,10 @@ def score_date(obs_date: datetime.date, db_path: str = DB_PATH) -> dict:
                     hit = 1 if pred_bin == int(y_rain) else 0
                     brier = round((p - float(y_rain)) ** 2, 4)
 
+                tbl = "backtest_scores" if s["is_bootstrap"] else "daily_scores"
                 conn.execute(
-                    """
-                    INSERT INTO daily_scores
+                    f"""
+                    INSERT INTO {tbl}
                     (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin,
                      rain_pred_prob, rain_hit, brier_score)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -532,7 +540,7 @@ def bootstrap_history(days: int = 365, city_ids: list[str] | None = None, db_pat
                 url = (
                     "https://previous-runs-api.open-meteo.com/v1/forecast"
                     f"?latitude={city['lat']}&longitude={city['lon']}"
-                    "&hourly=temperature_2m_previous_day1,precipitation_previous_day1"
+                    "&hourly=temperature_2m,precipitation,temperature_2m_previous_day1,precipitation_previous_day1"
                     f"&models={','.join(GLOBAL_MODELS)}"
                     f"&timezone=Asia%2FTokyo&start_date={cs.isoformat()}&end_date={ce.isoformat()}"
                 )
@@ -545,27 +553,31 @@ def bootstrap_history(days: int = 365, city_ids: list[str] | None = None, db_pat
                 hourly = data.get("hourly") or {}
                 times = hourly.get("time") or []
                 for model in GLOBAL_MODELS:
-                    t_arr = hourly.get(f"temperature_2m_previous_day1_{model}") or []
-                    p_arr = hourly.get(f"precipitation_previous_day1_{model}") or []
-                    by_day_t = {}
-                    by_day_p = {}
-                    for i, ts in enumerate(times):
-                        day_str = ts[:10]
-                        if i < len(t_arr) and t_arr[i] is not None:
-                            by_day_t.setdefault(day_str, []).append(float(t_arr[i]))
-                        if i < len(p_arr) and p_arr[i] is not None:
-                            by_day_p.setdefault(day_str, []).append(float(p_arr[i]))
+                    # lead_days=0 (当日ラン) と lead_days=1 (1日前ラン) を分離保存
+                    lead_specs = (
+                        (0, f"temperature_2m_{model}", f"precipitation_{model}"),
+                        (1, f"temperature_2m_previous_day1_{model}", f"precipitation_previous_day1_{model}"),
+                    )
+                    for ld, t_key, p_key in lead_specs:
+                        t_arr = hourly.get(t_key) or []
+                        p_arr = hourly.get(p_key) or []
+                        by_day_t = {}
+                        by_day_p = {}
+                        for i, ts in enumerate(times):
+                            day_str = ts[:10]
+                            if i < len(t_arr) and t_arr[i] is not None:
+                                by_day_t.setdefault(day_str, []).append(float(t_arr[i]))
+                            if i < len(p_arr) and p_arr[i] is not None:
+                                by_day_p.setdefault(day_str, []).append(float(p_arr[i]))
 
-                    for day_str in sorted(set(by_day_t) | set(by_day_p)):
-                        ts_list = by_day_t.get(day_str) or []
-                        ps_list = by_day_p.get(day_str) or []
-                        if not ts_list:
-                            continue
-                        tmax = round(max(ts_list), 1)
-                        tmin = round(min(ts_list), 1)
-                        pmm = round(sum(ps_list), 1) if ps_list else None
-                        # lead_days=0, 1 両方のブートストラップ土台として保存（本収集データが来たら絶対に上書きしない）
-                        for ld in (0, 1):
+                        for day_str in sorted(set(by_day_t) | set(by_day_p)):
+                            ts_list = by_day_t.get(day_str) or []
+                            ps_list = by_day_p.get(day_str) or []
+                            if not ts_list:
+                                continue
+                            tmax = round(max(ts_list), 1)
+                            tmin = round(min(ts_list), 1)
+                            pmm = round(sum(ps_list), 1) if ps_list else None
                             conn.execute(
                                 """
                                 INSERT OR IGNORE INTO forecast_snapshots

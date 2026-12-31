@@ -16,9 +16,14 @@ public struct AiScoreRow: Identifiable, Sendable, Hashable {
 public struct AiScoreboard: Sendable, Hashable {
     public let cityName: String
     public let days: Int
+    public let rankingMode: String
+    public let liveSampleDays: Int
+    public let trainSamples: Int
     public let totalObsDays: Int
     public let domesticLoggedDays: Int
     public let ranking: [AiScoreRow]
+    public let liveRanking: [AiScoreRow]
+    public let backtestRanking: [AiScoreRow]
 }
 
 public struct AiFullPayload: Sendable {
@@ -30,8 +35,8 @@ public struct AiFullPayload: Sendable {
     public let distanceKm: Double
     public let stage: String
     public let confidence: String
-    public let predTmaxErr: Double
-    public let predTminErr: Double
+    public let predTmaxErr: Double?
+    public let predTminErr: Double?
     public let weightsTmax: [String: Double]
     public let weightsTmin: [String: Double]
     public let weightsRain: [String: Double]
@@ -140,15 +145,15 @@ public actor SoraKurabeAIRepository {
                 distanceKm: 0,
                 stage: "v1",
                 confidence: "medium",
-                predTmaxErr: 1.0,
-                predTminErr: 1.2,
+                predTmaxErr: nil,
+                predTminErr: nil,
                 weightsTmax: [:],
                 weightsTmin: [:],
                 weightsRain: [:],
                 overview: Overview(location: nil, current: nil, days: []),
                 hourly: HourlyForecast(location: nil, points: [], stepHours: 1),
                 weekly: [],
-                scoreboard: AiScoreboard(cityName: "", days: 30, totalObsDays: 0, domesticLoggedDays: 0, ranking: []),
+                scoreboard: AiScoreboard(cityName: "", days: 30, rankingMode: "backtest", liveSampleDays: 0, trainSamples: 0, totalObsDays: 0, domesticLoggedDays: 0, ranking: [], liveRanking: [], backtestRanking: []),
                 fetchedAt: Date(),
                 cached: false
             )
@@ -202,23 +207,33 @@ public actor SoraKurabeAIRepository {
             return WeekDay(date: d, weather: w.weather ?? "くもり", high: w.high, low: w.low, pop: w.pop)
         }
 
-        let ranking: [AiScoreRow] = (dec.scoreboard?.ranking ?? []).map { r in
-            AiScoreRow(
-                sourceId: r.sourceId,
-                label: r.label,
-                sampleDays: r.sampleDays ?? 0,
-                maeTmax: r.maeTmax,
-                maeTmin: r.maeTmin,
-                rainHitRate: r.rainHitRate,
-                brierScore: r.brierScore
-            )
+        func mapRows(_ raw: [RawScoreRow]?) -> [AiScoreRow] {
+            (raw ?? []).map { r in
+                AiScoreRow(
+                    sourceId: r.sourceId,
+                    label: r.label,
+                    sampleDays: r.sampleDays ?? 0,
+                    maeTmax: r.maeTmax,
+                    maeTmin: r.maeTmin,
+                    rainHitRate: r.rainHitRate,
+                    brierScore: r.brierScore
+                )
+            }
         }
+        let ranking = mapRows(dec.scoreboard?.ranking)
+        let liveRanking = mapRows(dec.scoreboard?.liveRanking)
+        let backtestRanking = mapRows(dec.scoreboard?.backtestRanking)
         let scoreboard = AiScoreboard(
             cityName: dec.scoreboard?.cityName ?? "",
             days: dec.scoreboard?.days ?? 30,
+            rankingMode: dec.scoreboard?.rankingMode ?? "backtest",
+            liveSampleDays: dec.scoreboard?.liveSampleDays ?? 0,
+            trainSamples: dec.scoreboard?.trainSamples ?? dec.trainSamples ?? 0,
             totalObsDays: dec.scoreboard?.totalObsDays ?? 0,
             domesticLoggedDays: dec.scoreboard?.domesticLoggedDays ?? 0,
-            ranking: ranking
+            ranking: ranking,
+            liveRanking: liveRanking,
+            backtestRanking: backtestRanking
         )
 
         return AiFullPayload(
@@ -230,8 +245,8 @@ public actor SoraKurabeAIRepository {
             distanceKm: dec.nearestCity?.distanceKm ?? 0,
             stage: dec.stage ?? "v1",
             confidence: dec.confidence ?? "medium",
-            predTmaxErr: dec.predTmaxErr ?? 1.0,
-            predTminErr: dec.predTminErr ?? 1.2,
+            predTmaxErr: dec.predTmaxErr,
+            predTminErr: dec.predTminErr,
             weightsTmax: dec.weights?.tmax ?? [:],
             weightsTmin: dec.weights?.tmin ?? [:],
             weightsRain: dec.weights?.rain ?? [:],
@@ -276,6 +291,7 @@ public actor SoraKurabeAIRepository {
         let confidence: String?
         let predTmaxErr: Double?
         let predTminErr: Double?
+        let trainSamples: Int?
         let weights: RawWeights?
         let overview: RawOverview?
         let hourly: RawHourly?
@@ -349,9 +365,14 @@ public actor SoraKurabeAIRepository {
     private struct RawScoreboard: Decodable {
         let cityName: String?
         let days: Int?
+        let rankingMode: String?
+        let liveSampleDays: Int?
+        let trainSamples: Int?
         let totalObsDays: Int?
         let domesticLoggedDays: Int?
         let ranking: [RawScoreRow]?
+        let liveRanking: [RawScoreRow]?
+        let backtestRanking: [RawScoreRow]?
     }
 
     private struct RawScoreRow: Decodable {

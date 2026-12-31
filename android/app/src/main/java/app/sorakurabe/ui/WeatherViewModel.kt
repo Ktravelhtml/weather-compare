@@ -493,9 +493,13 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         st.aiMeta?.let { m ->
             val top = m.scoreboard.ranking.firstOrNull()
             val aiRow = m.scoreboard.ranking.firstOrNull { it.sourceId == "ai_blend" }
-            lines += "独自AI(ソラクラベAI ${m.stage}): 予測誤差幅 最高±${"%.1f".format(m.predTmaxErr)}℃ / 最低±${"%.1f".format(m.predTminErr)}℃ 信頼度:${m.confidence}"
+            val errStr = if (m.predTmaxErr != null && m.predTminErr != null) {
+                "予測誤差幅 最高±${"%.1f".format(m.predTmaxErr)}℃ / 最低±${"%.1f".format(m.predTminErr)}℃ "
+            } else ""
+            lines += "独自AI(ソラクラベAI ${m.stage}): ${errStr}信頼度:${m.confidence}"
             if (aiRow?.maeTmax != null) {
-                lines += "直近30日成績(${m.scoreboard.cityName}): ソラクラベAI 最高MAE ${"%.2f".format(aiRow.maeTmax)}℃ (1位:${top?.label ?: "—"})"
+                val modeTag = if (m.scoreboard.rankingMode == "live") "実運用30日成績" else "過去30日検証参考"
+                lines += "${modeTag}(${m.scoreboard.cityName}): ソラクラベAI 最高MAE ${"%.2f".format(aiRow.maeTmax)}℃ (1位:${top?.label ?: "—"})"
             }
         }
         st.clothingAdvice?.let { cl ->

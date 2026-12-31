@@ -67,9 +67,16 @@ def _count_domestic_days(records: list[dict]) -> int:
 
 
 def _build_features_for_record(smap: dict, date_str: str, target: str, feature_sources: list[str]) -> tuple[np.ndarray | None, dict]:
-    """欠損ソースがある場合は利用可能ソースの平均で安全補完し、特徴量ベクトルを作る。"""
-    raw_vals = []
-    present = {}
+    """欠損ソースがある場合は同種ソースの平均で安全補完し、特徴量ベクトルを作る。
+    ※ 重要(降水特徴量の意味統一):
+       - GLOBAL_MODELS (世界4モデル): 学習時・予測時ともに必ず precip_mm (対数スケール 0..1) を使用し、
+         precip_prob を混在させない（学習時と予測時の入力意味ズレを完全防止）。
+       - DOMESTIC_SOURCES (国内3社): 必ず precip_prob / 100.0 (0..1) を使用。
+    """
+    present: dict[str, float] = {}
+    global_vals: list[float] = []
+    dom_vals: list[float] = []
+
     for src in feature_sources:
         s = smap.get(src)
         if not s:
@@ -79,30 +86,153 @@ def _build_features_for_record(smap: dict, date_str: str, target: str, feature_s
         elif target == "tmin":
             v = s.get("tmin")
         else:
-            pprob = s.get("precip_prob")
-            pmm = s.get("precip_mm")
-            if pprob is not None:
-                v = float(pprob) / 100.0
-            elif pmm is not None:
-                # 0〜1 の対数スケール特徴量
-                v = min(1.0, math.log1p(max(0.0, float(pmm))) / math.log1p(25.0))
+            if src in GLOBAL_MODELS:
+                pmm = s.get("precip_mm")
+                v = min(1.0, math.log1p(max(0.0, float(pmm))) / math.log1p(25.0)) if pmm is not None else None
             else:
-                v = None
+                pprob = s.get("precip_prob")
+                v = max(0.0, min(1.0, float(pprob) / 100.0)) if pprob is not None else None
         if v is not None:
             fv = float(v)
-            raw_vals.append(fv)
             present[src] = fv
+            if src in GLOBAL_MODELS:
+                global_vals.append(fv)
+            else:
+                dom_vals.append(fv)
 
-    if not raw_vals:
+    all_vals = global_vals + dom_vals
+    if not all_vals:
         return None, {}
 
-    mean_v = float(np.mean(raw_vals))
-    std_v = float(np.std(raw_vals)) if len(raw_vals) > 1 else 0.0
+    mean_all = float(np.mean(all_vals))
+    mean_global = float(np.mean(global_vals)) if global_vals else mean_all
+    mean_dom = float(np.mean(dom_vals)) if dom_vals else mean_global
+    std_v = float(np.std(all_vals)) if len(all_vals) > 1 else 0.0
     sin_d, cos_d = _doy_sincos(date_str)
 
-    feats = [present.get(src, mean_v) for src in feature_sources]
-    feats.extend([mean_v, std_v, sin_d, cos_d])
+    feats = []
+    for src in feature_sources:
+        if src in present:
+            feats.append(present[src])
+        elif target == "rain":
+            feats.append(mean_global if src in GLOBAL_MODELS else mean_dom)
+        else:
+            feats.append(mean_all)
+    feats.extend([mean_all, std_v, sin_d, cos_d])
     return np.array(feats, dtype=np.float64), present
+
+
+def compute_confidence(
+    tmax_spread: float | None,
+    rain_prob_spread: float | None,
+    n_models: int,
+) -> str:
+    """最高気温のばらつき・雨予報のばらつき・利用可能モデル数から信頼度(high/medium/low)を判定。"""
+    if n_models < 3:
+        return "low"
+    if tmax_spread is not None and tmax_spread > 2.2:
+        return "low"
+    if rain_prob_spread is not None and rain_prob_spread > 35.0:
+        return "low"
+    if (
+        n_models >= 4
+        and tmax_spread is not None
+        and tmax_spread <= 0.9
+        and (rain_prob_spread is None or rain_prob_spread <= 15.0)
+    ):
+        return "high"
+    return "medium"
+
+
+def predict_day_from_smap(
+    models_by_target: dict[str, dict],
+    smap: dict,
+    date_str: str,
+    lead_days: int = 0,
+    dist_km: float = 0.0,
+) -> dict:
+    """採点用(generate_predictions)とアプリ表示用(forecaster.py)で完全共通の1日予測コア。
+    - 学習済み Active モデルがあれば Ridge/Logistic (+ v3 LightGBM) で予測
+    - 学習地点から 80km 超離れた地点や lead_days >= 2 の週間先ではバイアス補正を安全に減衰
+    - 学習済みモデルが無い場合は pred_tmax_err / pred_tmin_err を None とし固定値を偽装しない
+    """
+    out: dict = {
+        "tmax": None,
+        "tmax_err": None,
+        "tmin": None,
+        "tmin_err": None,
+        "rain_prob": None,
+        "confidence": "low",
+        "spread_tmax": None,
+        "spread_rain": None,
+        "weights": {},
+        "version_ids": {},
+        "stage": "v1",
+    }
+
+    # 距離減衰 & 週間リードタイム減衰
+    dist_alpha = 1.0 if dist_km <= 80.0 else max(0.35, 1.0 - (dist_km - 80.0) / 400.0)
+    lead_alpha = 1.0 if lead_days <= 1 else max(0.25, math.exp(-(lead_days - 1) / 3.0))
+    cal_alpha = dist_alpha * lead_alpha
+
+    tmax_spread = None
+    rain_spread = None
+    n_models = len(smap)
+
+    for target in ("tmax", "tmin", "rain"):
+        m = models_by_target.get(target)
+        if not m or not m.get("artifact"):
+            continue
+        feats = m["features"]
+        art = m["artifact"]
+        x, present = _build_features_for_record(smap, date_str, target, feats)
+        if x is None:
+            continue
+        xs = art["scaler"].transform(x.reshape(1, -1))
+        weights_m = m.get("weights") or {}
+
+        if art["kind"] == "reg":
+            pred = float(art["linear"].predict(xs)[0])
+            if art.get("lgb") is not None:
+                pred = 0.6 * pred + 0.4 * float(art["lgb"].predict(x.reshape(1, -1))[0])
+
+            # 距離/週間減衰が 1.0 未満のときのみ重み付き生アンサンブル平均へ安全ブレンド
+            if cal_alpha < 0.999 and present:
+                wsum = sum(max(0.01, float(weights_m.get(k, 1.0 / len(present)))) for k in present)
+                raw_avg = sum(max(0.01, float(weights_m.get(k, 1.0 / len(present)))) * v for k, v in present.items()) / wsum
+                pred = cal_alpha * pred + (1.0 - cal_alpha) * raw_avg
+
+            out[target] = round(pred, 1)
+            out[f"{target}_err"] = round(max(0.5, float(art.get("residual_std", 1.2))), 1)
+            if target == "tmax" and len(present) >= 2:
+                tmax_spread = round(float(np.std(list(present.values()))), 2)
+        else:
+            prob = float(art["linear"].predict_proba(xs)[0, 1])
+            if art.get("lgb") is not None:
+                prob = 0.6 * prob + 0.4 * float(art["lgb"].predict_proba(x.reshape(1, -1))[0, 1])
+            out["rain_prob"] = round(max(0.0, min(100.0, prob * 100.0)), 0)
+            # 雨のばらつき: 各ソースの確率表現 (0..100%) の標準偏差
+            rain_pcts = []
+            for src, s in smap.items():
+                if s.get("precip_prob") is not None:
+                    rain_pcts.append(float(s["precip_prob"]))
+                elif s.get("precip_mm") is not None:
+                    mm = float(s["precip_mm"])
+                    rain_pcts.append(85.0 if mm >= 3.0 else (65.0 if mm >= 1.0 else (35.0 if mm >= 0.3 else 10.0)))
+            if len(rain_pcts) >= 2:
+                rain_spread = round(float(np.std(rain_pcts)), 1)
+
+        out["version_ids"][target] = m.get("id")
+        out["weights"][target] = weights_m
+        out["stage"] = m.get("stage", "v1")
+
+    if out["tmax"] is not None and out["tmin"] is not None and out["tmin"] > out["tmax"]:
+        out["tmin"] = out["tmax"]
+
+    out["spread_tmax"] = tmax_spread
+    out["spread_rain"] = rain_spread
+    out["confidence"] = compute_confidence(tmax_spread, rain_spread, n_models)
+    return out
 
 
 def _has_domestic_real(record: dict) -> bool:
@@ -371,8 +501,8 @@ def train_all_cities(db_path: str = DB_PATH, force_promote: bool = False) -> dic
                         ),
                     )
 
-                # 直近30日未見ホールドアウト（リークゼロ）の ai_blend 成績を INSERT OR IGNORE で記録
-                # （本番封印済みの live ai_predictions スコアは決して上書きしない）
+                # 直近30日未見ホールドアウト（リークゼロ）の ai_blend 検証成績は
+                # 実運用 daily_scores とは完全分離した backtest_scores テーブルにのみ保存する
                 obs_by_d = {r["date"]: r for r in records}
                 val_dates_all = set()
                 for mp in val_preds_by_target.values():
@@ -393,10 +523,16 @@ def train_all_cities(db_path: str = DB_PATH, force_promote: bool = False) -> dic
                         brier = round((prain - float(obs["obs_rain_1mm"])) ** 2, 4)
                     conn.execute(
                         """
-                        INSERT OR IGNORE INTO daily_scores
+                        INSERT INTO backtest_scores
                         (city_id, target_date, lead_days, source_id, abs_err_tmax, abs_err_tmin,
                          rain_pred_prob, rain_hit, brier_score)
                         VALUES (?, ?, ?, 'ai_blend', ?, ?, ?, ?, ?)
+                        ON CONFLICT(city_id, target_date, lead_days, source_id) DO UPDATE SET
+                            abs_err_tmax=excluded.abs_err_tmax,
+                            abs_err_tmin=excluded.abs_err_tmin,
+                            rain_pred_prob=excluded.rain_pred_prob,
+                            rain_hit=excluded.rain_hit,
+                            brier_score=excluded.brier_score
                         """,
                         (cid, d_str, lead_days, ae_max, ae_min, prain, hit, brier),
                     )
@@ -424,12 +560,7 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
                 continue
             smap = {s["source_id"]: dict(s) for s in snaps}
 
-            version_ids = {}
-            out = {}
-            weights_all = {}
-            stage = "v1"
-            spread_max = None
-
+            models_by_target = {}
             for target in ("tmax", "tmin", "rain"):
                 m = conn.execute(
                     """
@@ -441,40 +572,17 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
                 ).fetchone()
                 if not m:
                     continue
-                feats = json.loads(m["features_json"])
-                art = pickle.loads(m["artifact_blob"])
-                x, present = _build_features_for_record(smap, target_str, target, feats)
-                if x is None:
-                    continue
-                xs = art["scaler"].transform(x.reshape(1, -1))
-                if art["kind"] == "reg":
-                    pred = float(art["linear"].predict(xs)[0])
-                    if art.get("lgb") is not None:
-                        pred = 0.6 * pred + 0.4 * float(art["lgb"].predict(x.reshape(1, -1))[0])
-                    out[target] = round(pred, 1)
-                    out[f"{target}_err"] = round(max(0.5, float(art.get("residual_std", 1.2))), 1)
-                    if target == "tmax" and len(present) >= 2:
-                        spread_max = float(np.std(list(present.values())))
-                else:
-                    prob = float(art["linear"].predict_proba(xs)[0, 1])
-                    if art.get("lgb") is not None:
-                        prob = 0.6 * prob + 0.4 * float(art["lgb"].predict_proba(x.reshape(1, -1))[0, 1])
-                    out["rain_prob"] = round(max(0.0, min(100.0, prob * 100.0)), 0)
+                models_by_target[target] = {
+                    "id": m["id"],
+                    "stage": m["stage"],
+                    "features": json.loads(m["features_json"]),
+                    "weights": json.loads(m["weights_json"]),
+                    "artifact": pickle.loads(m["artifact_blob"]),
+                }
 
-                version_ids[target] = m["id"]
-                weights_all[target] = json.loads(m["weights_json"])
-                stage = m["stage"]
-
-            if not out:
+            pred_res = predict_day_from_smap(models_by_target, smap, target_str, lead_days=lead_days, dist_km=0.0)
+            if pred_res["tmax"] is None and pred_res["tmin"] is None and pred_res["rain_prob"] is None:
                 continue
-
-            # 信頼度（スプレッドが小さいほど high）
-            if spread_max is not None and spread_max <= 0.8:
-                conf = "high"
-            elif spread_max is not None and spread_max <= 1.8:
-                conf = "medium"
-            else:
-                conf = "medium" if len(smap) >= 4 else "low"
 
             conn.execute(
                 """
@@ -496,11 +604,11 @@ def generate_predictions(lead_days: int, target_date: datetime.date | None = Non
                     generated_at=excluded.generated_at
                 """,
                 (
-                    cid, target_str, lead_days, json.dumps(version_ids),
-                    out.get("tmax"), out.get("tmax_err"),
-                    out.get("tmin"), out.get("tmin_err"),
-                    out.get("rain_prob"), conf,
-                    json.dumps(weights_all, ensure_ascii=False), stage, gen_at,
+                    cid, target_str, lead_days, json.dumps(pred_res["version_ids"]),
+                    pred_res["tmax"], pred_res["tmax_err"],
+                    pred_res["tmin"], pred_res["tmin_err"],
+                    pred_res["rain_prob"], pred_res["confidence"],
+                    json.dumps(pred_res["weights"], ensure_ascii=False), pred_res["stage"], gen_at,
                 ),
             )
             generated += 1

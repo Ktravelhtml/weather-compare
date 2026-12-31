@@ -1,6 +1,7 @@
 import datetime
 import json
 import math
+import os
 import pickle
 import threading
 import time
@@ -9,9 +10,10 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from config import CITIES, CITY_BY_ID, DB_PATH, GLOBAL_MODELS, SOURCE_LABELS
+from collector import _max_precip_prob, _pick_day_entry, _safe_float
+from config import CITIES, CITY_BY_ID, DB_PATH, DOMESTIC_SOURCES, GLOBAL_MODELS, SOURCE_LABELS, WEATHER_API_BASE
 from db import get_conn
-from trainer import _build_features_for_record
+from trainer import predict_day_from_smap
 
 JST = ZoneInfo("Asia/Tokyo")
 UA = "SoraKurabeAI/1.0 (+https://github.com/Ktravelhtml/weather-compare)"
@@ -22,8 +24,10 @@ DIRS16 = [
 ]
 
 _CACHE_TTL = 600.0  # 10分キャッシュ（緯度経度0.02°グリッド）
+_DOM_CACHE_TTL = 300.0  # 国内3サイト5分キャッシュ
 _cache_lock = threading.Lock()
 _om_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+_dom_cache: dict[str, tuple[float, dict]] = {}
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -101,12 +105,58 @@ def _fetch_open_meteo_ensemble(lat: float, lon: float) -> dict:
         data = json.loads(r.read().decode("utf-8"))
 
     with _cache_lock:
-        # キャッシュ肥大化防止（最大500地点）
         if len(_om_cache) > 500:
             oldest_k = min(_om_cache, key=lambda k: _om_cache[k][0])
             _om_cache.pop(oldest_k, None)
         _om_cache[key] = (now, data)
     return data
+
+
+def _fetch_domestic_smap(city_id: str, today: datetime.date) -> dict[str, dict]:
+    """国内3社（weathernews / yahoo / tenki）の当日・翌日予報を weather-compare から取得し、
+    date_str -> {source_id: {tmax, tmin, precip_prob, weather_code}} 形式で返す。
+    ※ V2/V3 でリアルタイムの国内3社予報を AI 予測に直接入力するために使用。
+    """
+    now = time.time()
+    with _cache_lock:
+        hit = _dom_cache.get(city_id)
+        if hit and now - hit[0] < _DOM_CACHE_TTL:
+            payload = hit[1]
+        else:
+            payload = None
+
+    if payload is None:
+        base_url = os.environ.get("WEATHER_API_BASE", WEATHER_API_BASE).rstrip("/")
+        url = f"{base_url}/api/weather?city={city_id}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                payload = json.loads(r.read().decode("utf-8"))
+            with _cache_lock:
+                _dom_cache[city_id] = (now, payload)
+        except Exception:
+            return {}
+
+    sources = payload.get("sources") or {}
+    out: dict[str, dict] = {}
+    for ld in (0, 1):
+        td = today + datetime.timedelta(days=ld)
+        td_str = td.isoformat()
+        for src_id in DOMESTIC_SOURCES:
+            sdata = sources.get(src_id) or {}
+            if not sdata.get("ok"):
+                continue
+            day = _pick_day_entry(sdata.get("days") or [], td, ld)
+            if not day:
+                continue
+            out.setdefault(td_str, {})[src_id] = {
+                "tmax": _safe_float(day.get("high")),
+                "tmin": _safe_float(day.get("low")),
+                "precip_prob": _max_precip_prob(day.get("precip")),
+                "precip_mm": None,
+                "weather_code": day.get("weather") or None,
+            }
+    return out
 
 
 def _weighted_avg(vals: dict[str, float], weights: dict[str, float]) -> float | None:
@@ -139,14 +189,12 @@ def _weighted_circular_deg(vals: dict[str, float], weights: dict[str, float]) ->
 def _weighted_weather_ja(codes: dict[str, int], weights: dict[str, float], rain_mm: float = 0.0, pop: int = 0) -> str:
     if not codes:
         return "雨" if rain_mm >= 0.5 else "くもり"
-    # 重み付き投票（日本語天気バケット）
     bucket_w: dict[str, float] = {}
     for k, c in codes.items():
         ja = _wmo_to_ja(c)
         w = max(0.05, float(weights.get(k, 0.25)))
         bucket_w[ja] = bucket_w.get(ja, 0.0) + w
     best = max(bucket_w.items(), key=lambda kv: kv[1])[0]
-    # 降水量がはっきりあるのに晴れ判定になる不整合を防止
     if rain_mm >= 3.0 and "雨" not in best and "雪" not in best:
         return "大雨"
     if rain_mm >= 0.5 and "雨" not in best and "雪" not in best:
@@ -182,25 +230,33 @@ def _load_active_models(conn, city_id: str) -> dict[tuple[int, str], dict]:
     return out
 
 
-def _predict_with_model(m: dict | None, smap: dict, date_str: str, target: str) -> tuple[float | None, float | None]:
-    if not m or not m.get("artifact"):
-        return None, None
-    art = m["artifact"]
-    x, _ = _build_features_for_record(smap, date_str, target, m["features"])
-    if x is None:
-        return None, None
-    xs = art["scaler"].transform(x.reshape(1, -1))
-    if art["kind"] == "reg":
-        pred = float(art["linear"].predict(xs)[0])
-        if art.get("lgb") is not None:
-            pred = 0.6 * pred + 0.4 * float(art["lgb"].predict(x.reshape(1, -1))[0])
-        err = round(max(0.5, float(art.get("residual_std", 1.2))), 1)
-        return pred, err
-    else:
-        prob = float(art["linear"].predict_proba(xs)[0, 1])
-        if art.get("lgb") is not None:
-            prob = 0.6 * prob + 0.4 * float(art["lgb"].predict_proba(x.reshape(1, -1))[0, 1])
-        return max(0.0, min(100.0, prob * 100.0)), None
+def _query_ranking(conn, table: str, city_id: str, lead_days: int, since: str) -> list[dict]:
+    rows = conn.execute(
+        f"""
+        SELECT source_id, COUNT(*) as n_days,
+               AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
+               AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
+        FROM {table}
+        WHERE city_id = ? AND lead_days = ? AND target_date >= ?
+        GROUP BY source_id
+        """,
+        (city_id, lead_days, since),
+    ).fetchall()
+    ranking = []
+    for r in rows:
+        sid = r["source_id"]
+        ranking.append({
+            "sourceId": sid,
+            "label": SOURCE_LABELS.get(sid, sid),
+            "sampleDays": r["n_days"],
+            "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
+            "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
+            "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
+            "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
+        })
+    # 0.00℃ が不利にならないよう明示的に None 判定でソート
+    ranking.sort(key=lambda x: (x["maeTmax"] is None, 99.0 if x["maeTmax"] is None else x["maeTmax"]))
+    return ranking
 
 
 def _pick_arr(container: dict, prefix: str, model: str):
@@ -210,46 +266,47 @@ def _pick_arr(container: dict, prefix: str, model: str):
     return arr or []
 
 
+def _combine_6h_pop(hourly_pops: list[float]) -> int:
+    """6時間内の1時間ごと確率から、極端な過大・過小を避けた6時間降水確率(10%刻み)を算出。"""
+    if not hourly_pops:
+        return 0
+    max_p = max(hourly_pops)
+    # 1時間ごと確率は時間相関が強いため、完全独立和(1 - prod(1-p))とmaxの穏当ブレンド
+    p_none = 1.0
+    for p in hourly_pops:
+        p_none *= (1.0 - max(0.0, min(1.0, p / 100.0)) * 0.45)
+    corr_union = (1.0 - p_none) * 100.0
+    val = max(max_p, min(100.0, corr_union))
+    return int(round(max(0.0, min(100.0, val)) / 10.0) * 10)
+
+
 def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = None, db_path: str = DB_PATH) -> dict:
     """任意の日本の緯度経度に対して、最寄り学習都市のActiveモデルと重みを使い
     4社目（SoraKurabe Blend AI）の overview / hourly(48h) / weekly(10d) / scoreboard を一括生成する。
+    ※ 採点用(trainer.py)と完全同一の predict_day_from_smap() を使用し、
+       最寄り学習都市圏(50km以内)では国内3社のリアルタイム予報も直接入力する。
     """
     nearest, dist_km = find_nearest_city(lat, lon, city_id)
     use_lat = float(lat) if lat is not None else float(nearest["lat"])
     use_lon = float(lon) if lon is not None else float(nearest["lon"])
 
+    now_jst = datetime.datetime.now(JST)
+    today_date = now_jst.date()
+    today_str = today_date.isoformat()
+    tomorrow_str = (today_date + datetime.timedelta(days=1)).isoformat()
+
     om = _fetch_open_meteo_ensemble(use_lat, use_lon)
     hourly_raw = om.get("hourly") or {}
     daily_raw = om.get("daily") or {}
 
+    # 学習都市圏内(50km以内)は国内3社の最新予報も取得して V2/V3 入力に統合
+    domestic_by_date = _fetch_domestic_smap(nearest["id"], today_date) if dist_km <= 50.0 else {}
+
     with get_conn(db_path) as conn:
         models = _load_active_models(conn, nearest["id"])
-        # 30日成績表（lead=1）
-        since = (datetime.datetime.now(JST).date() - datetime.timedelta(days=30)).isoformat()
-        sb_rows = conn.execute(
-            """
-            SELECT source_id, COUNT(*) as n_days,
-                   AVG(abs_err_tmax) as mae_tmax, AVG(abs_err_tmin) as mae_tmin,
-                   AVG(rain_hit) as rain_hit_rate, AVG(brier_score) as avg_brier
-            FROM daily_scores
-            WHERE city_id = ? AND lead_days = 1 AND target_date >= ?
-            GROUP BY source_id
-            """,
-            (nearest["id"], since),
-        ).fetchall()
-        ranking = []
-        for r in sb_rows:
-            sid = r["source_id"]
-            ranking.append({
-                "sourceId": sid,
-                "label": SOURCE_LABELS.get(sid, sid),
-                "sampleDays": r["n_days"],
-                "maeTmax": round(r["mae_tmax"], 2) if r["mae_tmax"] is not None else None,
-                "maeTmin": round(r["mae_tmin"], 2) if r["mae_tmin"] is not None else None,
-                "rainHitRate": round(r["rain_hit_rate"] * 100.0, 1) if r["rain_hit_rate"] is not None else None,
-                "brierScore": round(r["avg_brier"], 4) if r["avg_brier"] is not None else None,
-            })
-        ranking.sort(key=lambda x: (x["maeTmax"] is None, x["maeTmax"] or 99.0))
+        since = (today_date - datetime.timedelta(days=30)).isoformat()
+        live_ranking = _query_ranking(conn, "daily_scores", nearest["id"], 1, since)
+        backtest_ranking = _query_ranking(conn, "backtest_scores", nearest["id"], 1, since)
         obs_count = conn.execute(
             "SELECT COUNT(*) FROM amedas_observations WHERE city_id = ?", (nearest["id"],)
         ).fetchone()[0]
@@ -257,34 +314,35 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "SELECT COUNT(DISTINCT target_date) FROM forecast_snapshots WHERE city_id = ? AND is_bootstrap = 0 AND source_id IN ('weathernews','yahoo','tenki')",
             (nearest["id"],),
         ).fetchone()[0]
+        live_ai_days = conn.execute(
+            "SELECT COUNT(*) FROM daily_scores WHERE city_id = ? AND lead_days = 1 AND source_id = 'ai_blend' AND target_date >= ?",
+            (nearest["id"], since),
+        ).fetchone()[0]
 
-    # 代表重み（lead=0 / lead=1 の Active モデルから）
-    m0_tmax = models.get((0, "tmax")) or models.get((1, "tmax"))
-    m0_tmin = models.get((0, "tmin")) or models.get((1, "tmin"))
-    m0_rain = models.get((0, "rain")) or models.get((1, "rain"))
-    m1_tmax = models.get((1, "tmax")) or m0_tmax
-    m1_tmin = models.get((1, "tmin")) or m0_tmin
-    m1_rain = models.get((1, "rain")) or m0_rain
+    # 代表重み・学習サンプル数
+    m0_by_t = {t: models.get((0, t)) or models.get((1, t)) for t in ("tmax", "tmin", "rain")}
+    m1_by_t = {t: models.get((1, t)) or models.get((0, t)) for t in ("tmax", "tmin", "rain")}
+
+    m0_tmax = m0_by_t.get("tmax")
+    m0_tmin = m0_by_t.get("tmin")
+    m0_rain = m0_by_t.get("rain")
 
     w_tmax = (m0_tmax or {}).get("weights") or {m: 0.25 for m in GLOBAL_MODELS}
     w_tmin = (m0_tmin or {}).get("weights") or {m: 0.25 for m in GLOBAL_MODELS}
     w_rain = (m0_rain or {}).get("weights") or {m: 0.25 for m in GLOBAL_MODELS}
-    # 1時間ごとの気温重み（最高・最低重みの平均）
     w_temp = {m: 0.5 * (w_tmax.get(m, 0.25) + w_tmin.get(m, 0.25)) for m in GLOBAL_MODELS}
     stage = (m0_tmax or {}).get("stage", "v1")
+    train_samples = int((m0_tmax or {}).get("trainSamples") or 0)
 
-    now_jst = datetime.datetime.now(JST)
-    today_str = now_jst.date().isoformat()
-    tomorrow_str = (now_jst.date() + datetime.timedelta(days=1)).isoformat()
-
-    # 1) Daily（今日・明日 + 週間最大10日）をまず構築してバイアス補正量を算出
+    # 1) Daily（今日・明日 + 週間最大10日）を共通関数 predict_day_from_smap() で構築
     d_dates = daily_raw.get("time") or []
     weekly_out = []
     daily_bias_by_date: dict[str, float] = {}
     overview_days = []
     today_spread = None
-    today_tmax_err = 1.0
-    today_tmin_err = 1.2
+    today_confidence = "medium"
+    today_tmax_err = None
+    today_tmin_err = None
 
     for i, d_str in enumerate(d_dates):
         smap = {}
@@ -323,37 +381,40 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
 
             smap[gm] = {"tmax": tmax, "tmin": tmin, "precip_mm": pmm, "precip_prob": pop}
 
+        # 国内3社のリアルタイム予報をマージ（今日・明日）
+        if d_str in domestic_by_date:
+            for src_id, dvals in domestic_by_date[d_str].items():
+                smap[src_id] = dvals
+
         raw_tmax = _weighted_avg(tmax_vals, w_tmax)
         raw_tmin = _weighted_avg(tmin_vals, w_tmin)
         raw_pmm = _weighted_avg(pmm_vals, w_rain) or 0.0
         raw_pop = _weighted_avg(pop_vals, w_rain)
 
-        # Active Ridge/Logistic モデルでバイアス補正（今日=lead0, 明日以降=lead1モデル）
-        mt_max = m0_tmax if d_str == today_str else m1_tmax
-        mt_min = m0_tmin if d_str == today_str else m1_tmin
-        mt_rain = m0_rain if d_str == today_str else m1_rain
+        try:
+            lead_i = (datetime.date.fromisoformat(d_str) - today_date).days
+        except ValueError:
+            lead_i = 1
+        use_models = m0_by_t if lead_i <= 0 else m1_by_t
 
-        pred_tmax, err_max = _predict_with_model(mt_max, smap, d_str, "tmax")
-        pred_tmin, err_min = _predict_with_model(mt_min, smap, d_str, "tmin")
-        pred_rain, _ = _predict_with_model(mt_rain, smap, d_str, "rain")
-
-        # 学習地点から大きく離れている場合（100km超）はバイアス補正を控えめに安全ブレンド
-        cal_alpha = 1.0 if dist_km <= 80.0 else max(0.35, 1.0 - (dist_km - 80.0) / 400.0)
-        final_tmax = (cal_alpha * pred_tmax + (1.0 - cal_alpha) * raw_tmax) if (pred_tmax is not None and raw_tmax is not None) else (pred_tmax if pred_tmax is not None else raw_tmax)
-        final_tmin = (cal_alpha * pred_tmin + (1.0 - cal_alpha) * raw_tmin) if (pred_tmin is not None and raw_tmin is not None) else (pred_tmin if pred_tmin is not None else raw_tmin)
+        # 採点用と完全同一の予測コアを呼び出す（再合成や独自計算のズレを排除）
+        pred_res = predict_day_from_smap(use_models, smap, d_str, lead_days=max(0, lead_i), dist_km=dist_km)
+        final_tmax = pred_res["tmax"] if pred_res["tmax"] is not None else raw_tmax
+        final_tmin = pred_res["tmin"] if pred_res["tmin"] is not None else raw_tmin
         if final_tmax is not None and final_tmin is not None and final_tmin > final_tmax:
             final_tmin = final_tmax
 
-        # 降水確率: Logistic 較正値と Open-Meteo 確率をブレンドし 10% 刻みに丸める（国内サイトと統一感）
-        if pred_rain is not None and raw_pop is not None:
-            final_pop_f = 0.65 * pred_rain + 0.35 * raw_pop
-        elif pred_rain is not None:
-            final_pop_f = pred_rain
+        # 降水確率: 学習済みAIの較正結果をそのまま使用（モデル未学習時のみ raw_pop へフォールバック）
+        if pred_res["rain_prob"] is not None:
+            final_pop_exact = int(round(pred_res["rain_prob"]))
+            final_pop = int(round(max(0.0, min(100.0, pred_res["rain_prob"])) / 10.0) * 10)
         elif raw_pop is not None:
-            final_pop_f = raw_pop
+            final_pop_exact = int(round(raw_pop))
+            final_pop = int(round(max(0.0, min(100.0, raw_pop)) / 10.0) * 10)
         else:
-            final_pop_f = min(90.0, raw_pmm * 25.0)
-        final_pop = int(round(max(0.0, min(100.0, final_pop_f)) / 10.0) * 10)
+            est = min(90.0, raw_pmm * 25.0)
+            final_pop_exact = int(round(est))
+            final_pop = int(round(est / 10.0) * 10)
 
         if raw_tmax is not None and final_tmax is not None and raw_tmin is not None and final_tmin is not None:
             daily_bias_by_date[d_str] = 0.5 * ((final_tmax - raw_tmax) + (final_tmin - raw_tmin))
@@ -373,12 +434,10 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
 
         if d_str in (today_str, tomorrow_str):
             if d_str == today_str:
-                if len(tmax_vals) >= 2:
-                    today_spread = round(float(np.std(list(tmax_vals.values()))), 2)
-                if err_max is not None:
-                    today_tmax_err = err_max
-                if err_min is not None:
-                    today_tmin_err = err_min
+                today_spread = pred_res["spread_tmax"]
+                today_confidence = pred_res["confidence"]
+                today_tmax_err = pred_res["tmax_err"]
+                today_tmin_err = pred_res["tmin_err"]
             wd_avg = _weighted_circular_deg(wd_vals, w_temp)
             ws_avg = _weighted_avg(ws_vals, w_temp)
             wind_str = f"{_deg_to_dir16(wd_avg) or ''} {ws_avg:.1f}m/s".strip() if ws_avg is not None else None
@@ -390,10 +449,11 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "low": int(round(final_tmin)) if final_tmin is not None else None,
                 "highExact": round(final_tmax, 1) if final_tmax is not None else None,
                 "lowExact": round(final_tmin, 1) if final_tmin is not None else None,
-                "highErr": err_max or 1.0,
-                "lowErr": err_min or 1.2,
+                "highErr": pred_res["tmax_err"],
+                "lowErr": pred_res["tmin_err"],
                 "rainProb": final_pop,
-                "precip": [None, None, None, None],  # 下の hourly 集計で埋める
+                "rainProbExact": final_pop_exact,
+                "precip": [None, None, None, None],
                 "precipLabels": ["00-06", "06-12", "12-18", "18-24"],
                 "wind": wind_str,
             })
@@ -403,7 +463,6 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
     now_hour_str = now_jst.strftime("%Y-%m-%dT%H:00")
     hourly_out = []
     current_out = None
-    # date -> block_idx(0..3) -> list of pops
     block_pops: dict[str, list[list[float]]] = {
         today_str: [[], [], [], []],
         tomorrow_str: [[], [], [], []],
@@ -468,7 +527,6 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
                 "humidity": cal_hum,
             })
 
-    # overview_days の 6時間ごと降水確率を埋める（今日の過去時間帯は None）
     cur_block = min(3, now_jst.hour // 6)
     for od in overview_days:
         d_str = od["date"]
@@ -478,17 +536,10 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             if d_str == today_str and bi < cur_block:
                 out_p.append(None)
             elif blocks[bi]:
-                out_p.append(int(round(max(blocks[bi]) / 10.0) * 10))
+                out_p.append(_combine_6h_pop(blocks[bi]))
             else:
                 out_p.append(od["rainProb"])
         od["precip"] = out_p
-
-    if today_spread is not None and today_spread <= 0.8:
-        confidence = "high"
-    elif today_spread is not None and today_spread <= 1.8:
-        confidence = "medium"
-    else:
-        confidence = "medium"
 
     active_summary = []
     for (ld, tgt), m in sorted(models.items()):
@@ -504,6 +555,10 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "weights": m["weights"],
         })
 
+    # 実運用成績が7日以上貯まったら live を主表示、それまでは backtest を参考表示として明確に区別
+    ranking_mode = "live" if live_ai_days >= 7 else "backtest"
+    primary_ranking = live_ranking if ranking_mode == "live" else backtest_ranking
+
     return {
         "enabled": True,
         "legalNotice": "個人・家族内の非公開利用限定（気象業務法配慮）",
@@ -516,10 +571,12 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "distanceKm": dist_km,
         },
         "stage": stage,
-        "confidence": confidence,
+        "confidence": today_confidence,
         "spreadTmax": today_spread,
         "predTmaxErr": today_tmax_err,
         "predTminErr": today_tmin_err,
+        "trainSamples": train_samples,
+        "domesticIntegrated": bool(domestic_by_date),
         "weights": {
             "tmax": w_tmax,
             "tmin": w_tmin,
@@ -541,8 +598,13 @@ def build_ai_full(lat: float | None, lon: float | None, city_id: str | None = No
             "cityName": nearest["name"],
             "days": 30,
             "leadDays": 1,
+            "rankingMode": ranking_mode,
+            "liveSampleDays": live_ai_days,
+            "trainSamples": train_samples,
             "totalObsDays": obs_count,
             "domesticLoggedDays": dom_days,
-            "ranking": ranking,
+            "ranking": primary_ranking,
+            "liveRanking": live_ranking,
+            "backtestRanking": backtest_ranking,
         },
     }

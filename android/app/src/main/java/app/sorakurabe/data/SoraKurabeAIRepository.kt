@@ -26,9 +26,14 @@ data class AiScoreRow(
 data class AiScoreboard(
     val cityName: String,
     val days: Int,
+    val rankingMode: String,
+    val liveSampleDays: Int,
+    val trainSamples: Int,
     val totalObsDays: Int,
     val domesticLoggedDays: Int,
     val ranking: List<AiScoreRow>,
+    val liveRanking: List<AiScoreRow>,
+    val backtestRanking: List<AiScoreRow>,
 )
 
 data class AiFullPayload(
@@ -40,8 +45,8 @@ data class AiFullPayload(
     val distanceKm: Double,
     val stage: String,
     val confidence: String,
-    val predTmaxErr: Double,
-    val predTminErr: Double,
+    val predTmaxErr: Double?,
+    val predTminErr: Double?,
     val weightsTmax: Map<String, Double>,
     val weightsTmin: Map<String, Double>,
     val weightsRain: Map<String, Double>,
@@ -117,15 +122,15 @@ object SoraKurabeAIRepository {
                 distanceKm = 0.0,
                 stage = "v1",
                 confidence = "medium",
-                predTmaxErr = 1.0,
-                predTminErr = 1.2,
+                predTmaxErr = null,
+                predTminErr = null,
                 weightsTmax = emptyMap(),
                 weightsTmin = emptyMap(),
                 weightsRain = emptyMap(),
                 overview = Overview(null, null, emptyList()),
                 hourly = Hourly(null, emptyList(), 1),
                 weekly = emptyList(),
-                scoreboard = AiScoreboard("", 30, 0, 0, emptyList()),
+                scoreboard = AiScoreboard("", 30, "backtest", 0, 0, 0, 0, emptyList(), emptyList(), emptyList()),
                 fetchedAt = System.currentTimeMillis(),
                 cached = false,
             )
@@ -227,10 +232,10 @@ object SoraKurabeAIRepository {
 
         // Scoreboard
         val sbObj = root.optJSONObject("scoreboard")
-        val rkArr = sbObj?.optJSONArray("ranking") ?: JSONArray()
-        val ranking = buildList {
-            for (i in 0 until rkArr.length()) {
-                val r = rkArr.getJSONObject(i)
+        fun parseRows(arr: JSONArray?): List<AiScoreRow> = buildList {
+            if (arr == null) return@buildList
+            for (i in 0 until arr.length()) {
+                val r = arr.getJSONObject(i)
                 add(
                     AiScoreRow(
                         sourceId = r.optString("sourceId"),
@@ -244,12 +249,20 @@ object SoraKurabeAIRepository {
                 )
             }
         }
+        val ranking = parseRows(sbObj?.optJSONArray("ranking"))
+        val liveRanking = parseRows(sbObj?.optJSONArray("liveRanking"))
+        val backtestRanking = parseRows(sbObj?.optJSONArray("backtestRanking"))
         val scoreboard = AiScoreboard(
             cityName = sbObj?.optString("cityName").orEmpty(),
             days = sbObj?.optInt("days", 30) ?: 30,
+            rankingMode = sbObj?.optString("rankingMode", "backtest") ?: "backtest",
+            liveSampleDays = sbObj?.optInt("liveSampleDays", 0) ?: 0,
+            trainSamples = sbObj?.optInt("trainSamples", root.optInt("trainSamples", 0)) ?: 0,
             totalObsDays = sbObj?.optInt("totalObsDays", 0) ?: 0,
             domesticLoggedDays = sbObj?.optInt("domesticLoggedDays", 0) ?: 0,
             ranking = ranking,
+            liveRanking = liveRanking,
+            backtestRanking = backtestRanking,
         )
 
         return AiFullPayload(
@@ -261,8 +274,8 @@ object SoraKurabeAIRepository {
             distanceKm = nearest?.optDouble("distanceKm", 0.0) ?: 0.0,
             stage = root.optString("stage", "v1"),
             confidence = root.optString("confidence", "medium"),
-            predTmaxErr = root.optDouble("predTmaxErr", 1.0),
-            predTminErr = root.optDouble("predTminErr", 1.2),
+            predTmaxErr = root.optDoubleOrNull("predTmaxErr"),
+            predTminErr = root.optDoubleOrNull("predTminErr"),
             weightsTmax = weights?.optJSONObject("tmax")?.toDoubleMap().orEmpty(),
             weightsTmin = weights?.optJSONObject("tmin")?.toDoubleMap().orEmpty(),
             weightsRain = weights?.optJSONObject("rain")?.toDoubleMap().orEmpty(),

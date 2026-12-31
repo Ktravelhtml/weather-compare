@@ -121,10 +121,10 @@ fun AiScoreboardSheet(
                     Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    StatCell("最高予測幅", "±${String.format(Locale.US, "%.1f", meta.predTmaxErr)}℃", aiColor)
-                    StatCell("最低予測幅", "±${String.format(Locale.US, "%.1f", meta.predTminErr)}℃", aiColor)
-                    StatCell("実測学習日数", "${meta.scoreboard.totalObsDays}日", cs.onSurface)
-                    StatCell("国内3社記録", "${meta.scoreboard.domesticLoggedDays}日", cs.onSurface)
+                    StatCell("最高予測幅", meta.predTmaxErr?.let { "±${String.format(Locale.US, "%.1f", it)}℃" } ?: "—", aiColor)
+                    StatCell("最低予測幅", meta.predTminErr?.let { "±${String.format(Locale.US, "%.1f", it)}℃" } ?: "—", aiColor)
+                    StatCell("学習サンプル", "${meta.scoreboard.trainSamples}日", cs.onSurface)
+                    StatCell("実運用採点", "${meta.scoreboard.liveSampleDays}日", cs.onSurface)
                 }
             }
 
@@ -173,16 +173,29 @@ fun AiScoreboardSheet(
                 }
             }
 
-            // 直近30日ガチ成績表
-            if (meta.scoreboard.ranking.isNotEmpty()) {
+            // 実運用成績 vs 過去検証（完全分離表示）
+            if (meta.scoreboard.liveRanking.isNotEmpty() || meta.scoreboard.backtestRanking.isNotEmpty() || meta.scoreboard.ranking.isNotEmpty()) {
                 HorizontalDivider(color = cs.outlineVariant)
+                val isLiveMode = meta.scoreboard.rankingMode == "live"
+                val rowsToShow = if (isLiveMode) meta.scoreboard.liveRanking else (meta.scoreboard.backtestRanking.ifEmpty { meta.scoreboard.ranking })
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Outlined.EmojiEvents, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
                         Text(
-                            "直近${meta.scoreboard.days}日 ガチ成績表（${meta.scoreboard.cityName}・アメダス実測比較）",
+                            if (isLiveMode) {
+                                "実運用ガチ成績表（直近${meta.scoreboard.days}日・${meta.scoreboard.cityName}）"
+                            } else {
+                                "過去検証 成績表（30日ホールドアウト・${meta.scoreboard.cityName}）"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (!isLiveMode) {
+                        Text(
+                            "※ 実運用での事前封印採点は現在 ${meta.scoreboard.liveSampleDays}日分蓄積中（7日到達で自動で実運用成績へ切替）。以下は未見の過去30日データによる参考検証です。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
                         )
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
@@ -191,7 +204,7 @@ fun AiScoreboardSheet(
                         Text("最低誤差", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
                         Text("雨的中", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
                     }
-                    meta.scoreboard.ranking.forEachIndexed { idx, row ->
+                    rowsToShow.forEachIndexed { idx, row ->
                         val isAi = row.sourceId == "ai_blend"
                         Surface(
                             color = if (isAi) aiColor.copy(alpha = 0.13f) else cs.surfaceContainerLow,

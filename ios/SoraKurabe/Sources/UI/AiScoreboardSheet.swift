@@ -54,10 +54,10 @@ public struct AiScoreboardSheet: View {
 
                     // 4指標サマリー
                     HStack(spacing: 8) {
-                        statTile("最高幅", String(format: "±%.1f℃", meta.predTmaxErr), tint: aiColor)
-                        statTile("最低幅", String(format: "±%.1f℃", meta.predTminErr), tint: aiColor)
-                        statTile("実測学習", "\(meta.scoreboard.totalObsDays)日", tint: .primary)
-                        statTile("国内記録", "\(meta.scoreboard.domesticLoggedDays)日", tint: .primary)
+                        statTile("最高幅", meta.predTmaxErr.map { String(format: "±%.1f℃", $0) } ?? "—", tint: aiColor)
+                        statTile("最低幅", meta.predTminErr.map { String(format: "±%.1f℃", $0) } ?? "—", tint: aiColor)
+                        statTile("学習件数", "\(meta.scoreboard.trainSamples)日", tint: .primary)
+                        statTile("実運用採点", "\(meta.scoreboard.liveSampleDays)日", tint: .primary)
                     }
                     .padding(12)
                     .liquidGlassCard(cornerRadius: 18)
@@ -94,15 +94,24 @@ public struct AiScoreboardSheet: View {
                         .liquidGlassCard(cornerRadius: 20)
                     }
 
-                    // 直近30日ガチ成績表
-                    if !meta.scoreboard.ranking.isEmpty {
+                    // 実運用成績 vs 過去検証（完全分離表示）
+                    let isLiveMode = meta.scoreboard.rankingMode == "live"
+                    let rowsToShow = isLiveMode ? meta.scoreboard.liveRanking : (meta.scoreboard.backtestRanking.isEmpty ? meta.scoreboard.ranking : meta.scoreboard.backtestRanking)
+                    if !rowsToShow.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Image(systemName: "trophy.fill")
                                     .foregroundStyle(.orange)
                                     .font(.subheadline)
-                                Text("直近\(meta.scoreboard.days)日 ガチ成績表（\(meta.scoreboard.cityName)）")
+                                Text(isLiveMode
+                                     ? "実運用ガチ成績表（直近\(meta.scoreboard.days)日・\(meta.scoreboard.cityName)）"
+                                     : "過去検証 成績表（30日ホールドアウト・\(meta.scoreboard.cityName)）")
                                     .font(.subheadline.weight(.bold))
+                            }
+                            if !isLiveMode {
+                                Text("※ 実運用での事前封印採点は現在 \(meta.scoreboard.liveSampleDays)日分蓄積中（7日到達で自動で実運用成績へ切替）。以下は未見の過去30日データによる参考検証です。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
 
                             HStack {
@@ -115,7 +124,7 @@ public struct AiScoreboardSheet: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
 
-                            ForEach(Array(meta.scoreboard.ranking.enumerated()), id: \.element.id) { idx, row in
+                            ForEach(Array(rowsToShow.enumerated()), id: \.element.id) { idx, row in
                                 let isAi = row.sourceId == "ai_blend"
                                 HStack {
                                     Text("\(idx + 1). \(row.label)")

@@ -613,7 +613,8 @@ private struct DaysSegmentView: View {
                             .foregroundStyle(SoraColors.source(source, scheme: scheme))
                         if source == .ai, let meta = aiMeta {
                             Button(action: onOpenAiScoreboard) {
-                                Text("±\(formatTemp1(meta.predTmaxErr))° · 根拠 〉")
+                                let errStr = meta.predTmaxErr.map { "±\(formatTemp1($0))° · " } ?? ""
+                                Text("\(errStr)根拠 〉")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(SoraColors.source(.ai, scheme: scheme))
                                     .padding(.horizontal, 6)

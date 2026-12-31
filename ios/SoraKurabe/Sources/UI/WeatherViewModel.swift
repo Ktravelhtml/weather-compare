@@ -278,9 +278,16 @@ public final class WeatherViewModel {
         }
         if let m = aiMeta {
             let top = m.scoreboard.ranking.first?.label ?? "—"
-            lines.append("独自AI(ソラクラベAI \(m.stage)): 予測幅 最高±\(String(format: "%.1f", m.predTmaxErr))℃ / 最低±\(String(format: "%.1f", m.predTminErr))℃ 信頼度:\(m.confidence)")
+            let errPart: String
+            if let hiE = m.predTmaxErr, let loE = m.predTminErr {
+                errPart = "予測幅 最高±\(String(format: "%.1f", hiE))℃ / 最低±\(String(format: "%.1f", loE))℃ "
+            } else {
+                errPart = ""
+            }
+            lines.append("独自AI(ソラクラベAI \(m.stage)): \(errPart)信頼度:\(m.confidence)")
             if let aiRow = m.scoreboard.ranking.first(where: { $0.sourceId == "ai_blend" }), let mae = aiRow.maeTmax {
-                lines.append("直近30日成績(\(m.scoreboard.cityName)): ソラクラベAI 最高MAE \(String(format: "%.2f", mae))℃ (1位:\(top))")
+                let modeTag = m.scoreboard.rankingMode == "live" ? "実運用30日成績" : "過去30日検証参考"
+                lines.append("\(modeTag)(\(m.scoreboard.cityName)): ソラクラベAI 最高MAE \(String(format: "%.2f", mae))℃ (1位:\(top))")
             }
         }
         if let cloth = clothingAdvice {

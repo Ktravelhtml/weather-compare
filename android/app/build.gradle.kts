@@ -41,8 +41,8 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 24
-        versionName = "5.3.0"
+        versionCode = 25
+        versionName = "5.3.1"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
