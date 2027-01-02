@@ -248,8 +248,14 @@ public struct DisasterMapView: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     Spacer()
                     if showLegend {
-                        if isQuake { eqLegendGlassView } else { jmaWarningLegendGlassView }
-                            .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
+                        Group {
+                            if isQuake {
+                                eqLegendGlassView
+                            } else {
+                                jmaWarningLegendGlassView
+                            }
+                        }
+                        .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
                     }
                     HStack(alignment: .bottom, spacing: 8) {
                         Spacer()
