@@ -253,30 +253,48 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenDisasterMap: (DisasterMapM
     val cs = MaterialTheme.colorScheme
     val latestQuake = bundle.quakes.firstOrNull()
     val warningAreas = bundle.warnings.size
+    val severeCount = bundle.warnings.count { it.maxLevel >= 3 }
+    val advisoryCount = bundle.warnings.count { it.maxLevel == 2 }
+    val activeTsunami = bundle.tsunamis.firstOrNull { it.isActive }
 
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("全国の地震・警報", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("防災・地震サマリー", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { onOpenDisasterMap(DisasterMapMode.QUAKE) }) { Text("地図で見る") }
+                TextButton(onClick = { onOpenDisasterMap(DisasterMapMode.QUAKE) }) { Text("防災マップ 〉") }
+            }
+            if (activeTsunami != null) {
+                Surface(
+                    color = Color(0xFFDC2626),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onOpenDisasterMap(DisasterMapMode.QUAKE) },
+                ) {
+                    Text(
+                        "${activeTsunami.title} 発表中（${activeTsunami.epicenter}）",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
             if (latestQuake != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpenDisasterMap(DisasterMapMode.QUAKE) }
                         .background(cs.surfaceContainerLow)
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    IntensityBadge(latestQuake.maxIntensity, size = 36.dp)
+                    IntensityBadge(latestQuake.maxIntensity, size = 38.dp)
                     Column(Modifier.weight(1f)) {
-                        Text(latestQuake.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(latestQuake.epicenter, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "${latestQuake.timeText} · M${latestQuake.magnitude} · タップして震源マップ",
+                            "${latestQuake.timeText} · M${latestQuake.magnitude}" + (latestQuake.depthKm?.let { " · 深さ${it}km" } ?: ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
                         )
@@ -286,19 +304,51 @@ fun DisasterSummaryCard(bundle: DisasterBundle, onOpenDisasterMap: (DisasterMapM
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { onOpenDisasterMap(DisasterMapMode.WARNING) }
                     .background(cs.surfaceContainerLow)
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    if (warningAreas > 0) "全国 ${warningAreas}地域で警報・注意報を発表中" else "現在、全国の警報・注意報はありません",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text("警報マップ 〉", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.Bold)
+                if (warningAreas == 0) {
+                    Text(
+                        "現在、全国に発表中の警報・注意報はありません",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    if (severeCount > 0) {
+                        Surface(color = Color(0xFFEF4444), shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                "警報 $severeCount",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (advisoryCount > 0) {
+                        Surface(color = Color(0xFFF2E700), shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                "注意報 $advisoryCount",
+                                color = Color(0xFF111827),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        "全国 ${warningAreas}地域",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text("詳細 〉", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.Bold)
             }
         }
     }

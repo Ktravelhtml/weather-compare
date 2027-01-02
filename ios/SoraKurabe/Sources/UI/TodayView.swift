@@ -97,7 +97,7 @@ public struct TodayView: View {
                     ComfortAndClothingCardView(advice: clothing, maxUV: vm.pressure.data?.maxUVToday)
                 }
 
-                // 気圧・偏頭痛予報グラフ（頭痛ーるキラー）
+                // 気圧・偏頭痛予報グラフ
                 if let press = vm.pressure.data {
                     PressureChartCardView(forecast: press)
                 }

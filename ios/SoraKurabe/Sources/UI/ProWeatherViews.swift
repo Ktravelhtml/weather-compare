@@ -465,7 +465,7 @@ public struct HourlyComparisonChartCardView: View {
     }
 }
 
-// MARK: - 6. 気圧・偏頭痛予報カード (頭痛ーるキラー / Swift Charts)
+// MARK: - 6. 気圧・偏頭痛予報カード (Swift Charts)
 
 public struct PressureChartCardView: View {
     let forecast: PressureForecast

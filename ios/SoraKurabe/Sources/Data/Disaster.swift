@@ -63,11 +63,38 @@ public struct JmaRegionPoly: Identifiable, Sendable, Hashable {
     public let centerLon: Double
 }
 
+public struct TsunamiItem: Identifiable, Sendable, Hashable {
+    public let id: String
+    public let title: String       // 大津波警報 / 津波警報 / 津波注意報 / 津波予報
+    public let status: String      // 発表 / 解除
+    public let epicenter: String
+    public let magnitude: String
+    public let timeText: String
+    public let kinds: [String]
+    public let level: Int          // 4=大津波警報, 3=津波警報, 2=津波注意報, 1=津波予報, 0=解除
+    public let isActive: Bool
+}
+
 public struct DisasterBundle: Sendable, Hashable {
     public let quakes: [QuakeItem]
     public let warnings: [PrefWarning]
     public let warningsByClass10: [String: Class10Warning]
+    public let tsunamis: [TsunamiItem]
     public let fetchedAt: Date
+
+    public init(
+        quakes: [QuakeItem],
+        warnings: [PrefWarning],
+        warningsByClass10: [String: Class10Warning],
+        tsunamis: [TsunamiItem] = [],
+        fetchedAt: Date
+    ) {
+        self.quakes = quakes
+        self.warnings = warnings
+        self.warningsByClass10 = warningsByClass10
+        self.tsunamis = tsunamis
+        self.fetchedAt = fetchedAt
+    }
 }
 
 actor DisasterCache {
@@ -115,15 +142,26 @@ public enum DisasterRepository {
         }
         async let q = fetchQuakes()
         async let w = fetchWarnings()
-        let (quakes, warnPair) = await (q, w)
+        async let t = fetchTsunamis()
+        let (quakes, warnPair, tsunamis) = await (q, w, t)
         let bundle = DisasterBundle(
             quakes: quakes,
             warnings: warnPair.0,
             warningsByClass10: warnPair.1,
+            tsunamis: tsunamis,
             fetchedAt: Date()
         )
         await DisasterCache.shared.set(bundle)
         return bundle
+    }
+
+    public static func distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Int {
+        let r = 6371.0
+        let dLat = (lat2 - lat1) * .pi / 180.0
+        let dLon = (lon2 - lon1) * .pi / 180.0
+        let a = sin(dLat / 2) * sin(dLat / 2)
+            + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0) * sin(dLon / 2) * sin(dLon / 2)
+        return Int((r * 2.0 * atan2(sqrt(a), sqrt(max(0, 1.0 - a)))).rounded())
     }
 
     public static func loadRegionPolygons() async -> [JmaRegionPoly] {
@@ -430,6 +468,74 @@ public enum DisasterRepository {
             return $0.alerts.count > $1.alerts.count
         }
         return (prefList, c10Map)
+    }
+
+    private static func fetchTsunamis() async -> [TsunamiItem] {
+        guard let url = URL(string: "https://www.jma.go.jp/bosai/tsunami/data/list.json"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+
+        let iso = ISO8601DateFormatter()
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ja_JP")
+        df.timeZone = TimeZone(identifier: "Asia/Tokyo")
+        df.dateFormat = "M/d HH:mm"
+
+        let now = Date()
+        var out: [TsunamiItem] = []
+        var seen = Set<String>()
+
+        for o in arr.prefix(10) {
+            let eid = (o["eid"] as? String) ?? (o["ctt"] as? String) ?? UUID().uuidString
+            if seen.contains(eid) { continue }
+            seen.insert(eid)
+
+            let title = (o["ttl"] as? String) ?? "津波情報"
+            let status = (o["ift"] as? String) ?? ""
+            let anm = (o["anm"] as? String) ?? ""
+            let mag = (o["mag"] as? String) ?? ""
+            let rdt = (o["rdt"] as? String) ?? (o["at"] as? String) ?? ""
+            let date = iso.date(from: rdt)
+            let timeText = date.map { df.string(from: $0) } ?? rdt
+
+            let kindObjs = o["kind"] as? [[String: Any]] ?? []
+            var kinds: [String] = []
+            for k in kindObjs {
+                if let ks = k["kind"] as? String, !ks.isEmpty, !kinds.contains(ks) {
+                    kinds.append(ks)
+                }
+            }
+
+            let joined = ([title] + kinds).joined(separator: " ")
+            let level: Int
+            if status.contains("解除") || joined.contains("解除") {
+                level = 0
+            } else if joined.contains("大津波警報") {
+                level = 4
+            } else if joined.contains("津波警報") {
+                level = 3
+            } else if joined.contains("津波注意報") {
+                level = 2
+            } else {
+                level = 1
+            }
+
+            let recent24h = date.map { now.timeIntervalSince($0) < 24 * 3600 } ?? false
+            let isActive = recent24h && level >= 2
+
+            out.append(TsunamiItem(
+                id: eid,
+                title: title,
+                status: status,
+                epicenter: anm,
+                magnitude: mag,
+                timeText: timeText,
+                kinds: kinds,
+                level: level,
+                isActive: isActive
+            ))
+        }
+        return out
     }
 
     private static func regionCoord(for name: String) -> (Double, Double)? {

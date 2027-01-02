@@ -237,13 +237,44 @@ public struct DisasterSummaryCardView: View {
     let onOpenDisasterMap: (DisasterMapMode) -> Void
 
     public var body: some View {
+        let severeCount = bundle.warnings.filter { $0.maxLevel >= 3 }.count
+        let advisoryCount = bundle.warnings.filter { $0.maxLevel == 2 }.count
+        let activeTsunami = bundle.tsunamis.first { $0.isActive }
+
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("全国の地震・警報", systemImage: "exclamationmark.shield.fill")
+                Label("防災・地震サマリー", systemImage: "exclamationmark.shield.fill")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Button("地図で見る") { onOpenDisasterMap(.quake) }
-                    .font(.caption.weight(.semibold))
+                Button {
+                    onOpenDisasterMap(.quake)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("防災マップ")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.bold))
+                }
+            }
+
+            if let ts = activeTsunami {
+                Button {
+                    onOpenDisasterMap(.quake)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "water.waves")
+                            .foregroundStyle(.white)
+                        Text("\(ts.title) 発表中（\(ts.epicenter)）")
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red))
+                }
+                .buttonStyle(.plain)
             }
 
             if let q = bundle.quakes.first {
@@ -254,16 +285,26 @@ public struct DisasterSummaryCardView: View {
                         QuakeIntensityPill(intensity: q.maxIntensity)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(q.epicenter)
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.primary)
-                            Text("\(q.timeText) · M\(q.magnitude) · タップして震源マップ")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(q.timeText)
+                                Text("M\(q.magnitude)").foregroundStyle(Color.accentColor).fontWeight(.bold)
+                                if let d = q.depthKm {
+                                    Text("深さ\(d)km")
+                                }
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.10)))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
             }
@@ -271,17 +312,41 @@ public struct DisasterSummaryCardView: View {
             Button {
                 onOpenDisasterMap(.warning)
             } label: {
-                HStack {
-                    Text(bundle.warnings.isEmpty ? "現在、全国の警報・注意報はありません" : "全国 \(bundle.warnings.count)地域で警報・注意報を発表中")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
+                HStack(spacing: 8) {
+                    if bundle.warnings.isEmpty {
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(.green)
+                        Text("現在、全国に発表中の警報・注意報はありません")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                    } else {
+                        if severeCount > 0 {
+                            Text("警報 \(severeCount)")
+                                .font(.caption2.weight(.heavy).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color(hex: 0xEF4444)))
+                        }
+                        if advisoryCount > 0 {
+                            Text("注意報 \(advisoryCount)")
+                                .font(.caption2.weight(.heavy).monospacedDigit())
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color(hex: 0xF2E700)))
+                        }
+                        Text("全国 \(bundle.warnings.count)地域")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Text("警報マップ 〉")
+                    Text("詳細 〉")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(Color.accentColor)
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.10)))
             }
             .buttonStyle(.plain)
         }

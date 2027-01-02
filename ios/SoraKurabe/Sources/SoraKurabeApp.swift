@@ -77,7 +77,13 @@ struct SoraKurabeApp: App {
             }
             .fullScreenCover(item: $disasterMapMode) { mode in
                 if let bundle = vm.disaster.data {
-                    DisasterMapView(bundle: bundle, initialMode: mode, city: vm.city)
+                    DisasterMapView(
+                        bundle: bundle,
+                        initialMode: mode,
+                        city: vm.city,
+                        cityAlerts: vm.extras.data?.alerts ?? [],
+                        onRefresh: { vm.loadDisaster(force: true) }
+                    )
                 }
             }
             .fullScreenCover(isPresented: $showOnboarding) {

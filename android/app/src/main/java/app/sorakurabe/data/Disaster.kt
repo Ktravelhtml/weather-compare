@@ -69,10 +69,23 @@ data class JmaRegionPoly(
     val centerLon: Double,
 )
 
+data class TsunamiItem(
+    val id: String,
+    val title: String,
+    val status: String,
+    val epicenter: String,
+    val magnitude: String,
+    val timeText: String,
+    val kinds: List<String>,
+    val level: Int,       // 4=大津波警報, 3=津波警報, 2=津波注意報, 1=津波予報, 0=解除
+    val isActive: Boolean,
+)
+
 data class DisasterBundle(
     val quakes: List<QuakeItem>,
     val warnings: List<PrefWarning>,
     val warningsByClass10: Map<String, Class10Warning> = emptyMap(),
+    val tsunamis: List<TsunamiItem> = emptyList(),
     val fetchedAt: Long,
 )
 
@@ -204,20 +217,32 @@ object DisasterRepository {
             if (!force && now - hit.fetchedAt < TTL_MS) return@withLock hit
         }
 
-        val (quakes, warnPair) = coroutineScope {
+        val (quakes, warnPair, tsunamis) = coroutineScope {
             val qJob = async { runCatching { fetchQuakes() }.getOrDefault(emptyList()) }
             val wJob = async { runCatching { fetchWarnings() }.getOrDefault(emptyList<PrefWarning>() to emptyMap<String, Class10Warning>()) }
-            qJob.await() to wJob.await()
+            val tJob = async { runCatching { fetchTsunamis() }.getOrDefault(emptyList()) }
+            Triple(qJob.await(), wJob.await(), tJob.await())
         }
 
         val bundle = DisasterBundle(
             quakes = quakes,
             warnings = warnPair.first,
             warningsByClass10 = warnPair.second,
+            tsunamis = tsunamis,
             fetchedAt = System.currentTimeMillis(),
         )
         cached = bundle
         bundle
+    }
+
+    fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Int {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val sinLat = kotlin.math.sin(dLat / 2.0)
+        val sinLon = kotlin.math.sin(dLon / 2.0)
+        val a = sinLat * sinLat + kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) * sinLon * sinLon
+        return kotlin.math.round(r * 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt((1.0 - a).coerceAtLeast(0.0)))).toInt()
     }
 
     /** 気象庁の個別地震詳細JSONを取得し、class10s単位の震度マップと市区町村別震度を生成 */
@@ -465,5 +490,62 @@ object DisasterRepository {
         }.sortedWith(compareByDescending<PrefWarning> { it.maxLevel }.thenByDescending { it.alerts.size })
 
         return prefList to c10Map
+    }
+
+    private suspend fun fetchTsunamis(): List<TsunamiItem> {
+        val arr = JSONArray(getText("https://www.jma.go.jp/bosai/tsunami/data/list.json"))
+        val out = ArrayList<TsunamiItem>()
+        val seen = HashSet<String>()
+        val nowMs = System.currentTimeMillis()
+        val limit = minOf(arr.length(), 10)
+        for (i in 0 until limit) {
+            val o = arr.optJSONObject(i) ?: continue
+            val eid = o.optString("eid").ifEmpty { o.optString("ctt") }.ifEmpty { "t_$i" }
+            if (!seen.add(eid)) continue
+
+            val title = o.optString("ttl").ifEmpty { "津波情報" }
+            val status = o.optString("ift")
+            val anm = o.optString("anm")
+            val mag = o.optString("mag")
+            val rdt = o.optString("rdt").ifEmpty { o.optString("at") }
+            var timeText = rdt
+            var recent24h = false
+            runCatching {
+                val odt = OffsetDateTime.parse(rdt).atZoneSameInstant(JST)
+                timeText = "${odt.monthValue}/${odt.dayOfMonth} %02d:%02d".format(odt.hour, odt.minute)
+                recent24h = (nowMs - odt.toInstant().toEpochMilli()) < 24L * 3600L * 1000L
+            }
+
+            val kinds = ArrayList<String>()
+            val kArr = o.optJSONArray("kind") ?: JSONArray()
+            for (j in 0 until kArr.length()) {
+                val ks = kArr.optJSONObject(j)?.optString("kind").orEmpty()
+                if (ks.isNotEmpty() && ks !in kinds) kinds.add(ks)
+            }
+
+            val joined = (listOf(title) + kinds).joinToString(" ")
+            val level = when {
+                status.contains("解除") || joined.contains("解除") -> 0
+                joined.contains("大津波警報") -> 4
+                joined.contains("津波警報") -> 3
+                joined.contains("津波注意報") -> 2
+                else -> 1
+            }
+
+            out.add(
+                TsunamiItem(
+                    id = eid,
+                    title = title,
+                    status = status,
+                    epicenter = anm,
+                    magnitude = mag,
+                    timeText = timeText,
+                    kinds = kinds,
+                    level = level,
+                    isActive = recent24h && level >= 2,
+                )
+            )
+        }
+        return out
     }
 }

@@ -47,8 +47,8 @@ android {
         applicationId = "app.sorakurabe"
         minSdk = 26
         targetSdk = 37
-        versionCode = 28
-        versionName = "5.3.4"
+        versionCode = 29
+        versionName = "5.4.0"
         buildConfigField("String", "SORA_AI_API_KEY", "\"$nvidiaApiKey\"")
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
         buildConfigField("boolean", "PRIVATE_AI_FORECAST_ENABLED", privateAiForecastEnabled.toString())
